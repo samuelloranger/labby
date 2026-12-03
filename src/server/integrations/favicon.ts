@@ -8,16 +8,39 @@ const MAX_HTML_BYTES = 512 * 1024;
 
 // ponytail: literal-host SSRF guard, not DNS-rebind proof — blocks the obvious
 // loopback/private/link-local (incl. cloud metadata 169.254.169.254) targets a
-// bookmark URL could otherwise point the server at. Redirects still `follow`, so
-// a public host redirecting to a private IP is not covered; upgrade to a
-// resolve-then-check + redirect:'manual' loop if that becomes a real concern.
+// bookmark URL could otherwise point the server at. IPv4-mapped IPv6
+// (`[::ffff:127.0.0.1]` → `[::ffff:7f00:1]`) is judged as the IPv4 it dials.
+// Redirects still `follow`, so a public host redirecting to a private IP is not
+// covered; upgrade to a resolve-then-check + redirect:'manual' loop if that
+// becomes a real concern.
+function isBlockedIpv4(host: string): boolean {
+  if (host === '0.0.0.0') return true;
+  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+  if (/^169\.254\./.test(host)) return true;
+  return false;
+}
+
+// WHATWG URL turns [::ffff:127.0.0.1] into [::ffff:7f00:1]. That still connects
+// to 127.0.0.1, but the literal-host regexes above never see "127.".
+function ipv4Mapped(host: string): string | null {
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (hex) {
+    const hi = Number.parseInt(hex[1], 16);
+    const lo = Number.parseInt(hex[2], 16);
+    return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
+  const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host);
+  return dotted ? dotted[1] : null;
+}
+
 function isBlockedHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (h === 'localhost' || h.endsWith('.localhost')) return true;
   if (h === '::1' || h === '0.0.0.0') return true;
-  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
-  if (/^169\.254\./.test(h)) return true;
+  if (isBlockedIpv4(h)) return true;
+  const mapped = ipv4Mapped(h);
+  if (mapped && isBlockedIpv4(mapped)) return true;
   if (/^(fc|fd)[0-9a-f]{2}:/.test(h) || /^fe80:/.test(h)) return true;
   return false;
 }
