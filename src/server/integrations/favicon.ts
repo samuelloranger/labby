@@ -10,6 +10,8 @@ const MAX_HTML_BYTES = 512 * 1024;
 // loopback/private/link-local (incl. cloud metadata 169.254.169.254) targets a
 // bookmark URL could otherwise point the server at. IPv4-mapped IPv6
 // (`[::ffff:127.0.0.1]` → `[::ffff:7f00:1]`) is judged as the IPv4 it dials.
+// Unspecified `[::]` is blocked too: Linux dials it as loopback, and the
+// expanded form `[0:0:0:0:0:0:0:0]` serializes to `[::]`.
 // Redirects still `follow`, so a public host redirecting to a private IP is not
 // covered; upgrade to a resolve-then-check + redirect:'manual' loop if that
 // becomes a real concern.
@@ -30,6 +32,7 @@ function ipv4Mapped(host: string): string | null {
     const lo = Number.parseInt(hex[2], 16);
     return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
   }
+  // Defensive only: WHATWG URL always writes the embedded IPv4 as two hex groups.
   const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host);
   return dotted ? dotted[1] : null;
 }
@@ -37,7 +40,7 @@ function ipv4Mapped(host: string): string | null {
 function isBlockedHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (h === 'localhost' || h.endsWith('.localhost')) return true;
-  if (h === '::1' || h === '0.0.0.0') return true;
+  if (h === '::' || h === '::1' || h === '0.0.0.0') return true;
   if (isBlockedIpv4(h)) return true;
   const mapped = ipv4Mapped(h);
   if (mapped && isBlockedIpv4(mapped)) return true;

@@ -52,6 +52,8 @@ describe('resolveFavicon', () => {
       'http://192.168.1.1/',
       'http://169.254.169.254/latest/meta-data/',
       'http://[::1]/',
+      'http://[::]/',
+      'http://[0:0:0:0:0:0:0:0]/',
       'http://[::ffff:127.0.0.1]/',
       'http://[::ffff:7f00:1]/',
       'http://[::ffff:a9fe:a9fe]/',
@@ -63,5 +65,18 @@ describe('resolveFavicon', () => {
       expect(out.icon).toBeNull();
       expect(called).toBe(false);
     }
+  });
+
+  it('still fetches a public IPv4-mapped address', async () => {
+    let called = false;
+    globalThis.fetch = (async () => {
+      called = true;
+      return new Response('<link rel="icon" href="/ok.png">', {
+        headers: { 'content-type': 'text/html' },
+      });
+    }) as unknown as typeof fetch;
+    const out = await resolveFavicon('http://[::ffff:8.8.8.8]/');
+    expect(called).toBe(true);
+    expect(out.icon).toBe('http://[::ffff:808:808]/ok.png');
   });
 });
