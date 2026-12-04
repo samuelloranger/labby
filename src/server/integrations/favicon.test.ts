@@ -58,6 +58,10 @@ describe('resolveFavicon', () => {
       'http://[::ffff:7f00:1]/',
       'http://[::ffff:a9fe:a9fe]/',
       'http://[::ffff:a00:1]/',
+      // Trailing dot = fully-qualified name; resolvers strip it.
+      'http://localhost./',
+      'http://LOCALHOST./',
+      'http://a.localhost./',
     ];
     for (const url of blocked) {
       called = false;
