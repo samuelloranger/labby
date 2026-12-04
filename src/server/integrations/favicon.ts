@@ -11,7 +11,9 @@ const MAX_HTML_BYTES = 512 * 1024;
 // bookmark URL could otherwise point the server at. IPv4-mapped IPv6
 // (`[::ffff:127.0.0.1]` → `[::ffff:7f00:1]`) is judged as the IPv4 it dials.
 // Unspecified `[::]` is blocked too: Linux dials it as loopback, and the
-// expanded form `[0:0:0:0:0:0:0:0]` serializes to `[::]`.
+// expanded form `[0:0:0:0:0:0:0:0]` serializes to `[::]`. A trailing dot is a
+// fully-qualified name (`localhost.` → loopback like `localhost`), so it is
+// stripped before matching.
 // Redirects still `follow`, so a public host redirecting to a private IP is not
 // covered; upgrade to a resolve-then-check + redirect:'manual' loop if that
 // becomes a real concern.
@@ -38,9 +40,12 @@ function ipv4Mapped(host: string): string | null {
 }
 
 function isBlockedHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const h = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
   if (h === 'localhost' || h.endsWith('.localhost')) return true;
-  if (h === '::' || h === '::1' || h === '0.0.0.0') return true;
+  if (h === '::' || h === '::1') return true;
   if (isBlockedIpv4(h)) return true;
   const mapped = ipv4Mapped(h);
   if (mapped && isBlockedIpv4(mapped)) return true;
