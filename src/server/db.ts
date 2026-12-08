@@ -199,16 +199,6 @@ export function deleteSetting(key: string) {
   db.query('DELETE FROM settings WHERE key = $key').run({ $key: key });
 }
 
-export function getAllSettings(): Record<string, string> {
-  const query = db.query('SELECT key, value FROM settings');
-  const rows = query.all() as { key: string; value: string }[];
-  const result: Record<string, string> = {};
-  for (const row of rows) {
-    result[row.key] = row.value;
-  }
-  return result;
-}
-
 // --- Integrations CRUD ---
 
 export type IntegrationRow = {
