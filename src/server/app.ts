@@ -49,6 +49,13 @@ app.use(crossSiteGuard());
 
 const WEB_DIST = path.join(process.cwd(), 'src', 'web', 'dist');
 
+// These two values are coupled: Bun closes a socket left idle for
+// SSE_IDLE_TIMEOUT_SECONDS, and an idle SSE stream only writes on the
+// keepalive. The timeout must stay above the keepalive, or every stream is
+// dropped before its first ping and EventSource reconnects forever.
+export const SSE_KEEPALIVE_MS = 15_000;
+export const SSE_IDLE_TIMEOUT_SECONDS = 60;
+
 function secretKeys(type: string): string[] {
   return (INTEGRATIONS[type as IntegrationType]?.fields ?? [])
     .filter((field) => field.secret)
@@ -316,7 +323,7 @@ app.get('/api/stream', (c) =>
 
     const keepalive = setInterval(() => {
       stream.write(': ping\n\n').catch(() => {});
-    }, 15000);
+    }, SSE_KEEPALIVE_MS);
 
     let resolve: () => void;
     const abortPromise = new Promise<void>((r) => {

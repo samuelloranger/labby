@@ -1,4 +1,4 @@
-import { app } from './app';
+import { app, SSE_IDLE_TIMEOUT_SECONDS } from './app';
 import { readAuthConfig, withAuth } from './auth';
 import { loadConfig } from './config/loader';
 import { migrateLayoutToIntegrations } from './config/migrate-layout';
@@ -32,6 +32,10 @@ async function main() {
   console.log(`Labby listening on :${PORT}`);
   Bun.serve({
     port: PORT,
+    // Bun's default idleTimeout is 10s, which is below SSE_KEEPALIVE_MS (15s):
+    // every stream would be closed before its first ping. Keep this above the
+    // keepalive — see the coupled constants in app.ts. Bun takes seconds here.
+    idleTimeout: SSE_IDLE_TIMEOUT_SECONDS,
     fetch: server.fetch,
     error(err) {
       console.error('Unhandled request error:', err);
