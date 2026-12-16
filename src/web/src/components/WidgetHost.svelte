@@ -13,6 +13,7 @@
   import Calendar from '../widgets/Calendar.svelte';
   import Speedtest from '../widgets/Speedtest.svelte';
   import Bookmarks from '../widgets/Bookmarks.svelte';
+  import SiteWatcher from '../widgets/SiteWatcher.svelte';
   import Sabnzbd from '../widgets/Sabnzbd.svelte';
   import type { IntegrationRow } from '$lib/types';
 
@@ -52,6 +53,8 @@
   <Calendar {title} integrationId={id} max={c.max} />
 {:else if integration.type === 'speedtest'}
   <Speedtest {title} integrationId={id} max={c.max} />
+{:else if integration.type === 'sitewatcher'}
+  <SiteWatcher {title} integrationId={id} max={c.max} />
 {:else if integration.type === 'bookmarks'}
   <Bookmarks {title} integrationId={id} />
 {/if}
