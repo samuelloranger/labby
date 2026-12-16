@@ -69,6 +69,10 @@ Each enabled integration renders as a dashboard widget. You can add multiple int
     <img src="https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons@master/svg/speedtest-tracker.svg" alt="Speedtest Tracker" />
     <span>Speedtest Tracker</span>
   </a>
+  <a class="integration-tile" href="https://github.com/NikKurkov/sitewatcher" target="_blank" rel="noreferrer noopener">
+    <img src="https://api.iconify.design/lucide/activity.svg?color=%23f97316" alt="SiteWatcher" />
+    <span>SiteWatcher</span>
+  </a>
   <a class="integration-tile" href="#built-in-integrations">
     <img src="https://api.iconify.design/lucide/bookmark.svg?color=%23f97316" alt="Bookmarks" />
     <span>Bookmarks</span>
@@ -102,6 +106,7 @@ Each enabled integration renders as a dashboard widget. You can add multiple int
 | [OpenWeather](https://openweathermap.org/) | `weather` | OpenWeather API key, city or latitude/longitude, units |
 | [iCalendar](https://icalendar.org/) | `calendar` | ICS feed URLs |
 | [Speedtest Tracker](https://docs.speedtest-tracker.dev/) | `speedtest` | Speedtest Tracker URL, API token |
+| [SiteWatcher](https://github.com/NikKurkov/sitewatcher) | `sitewatcher` | Public status page URL, window (1/7/30 days) |
 | [Bookmarks](#built-in-integrations) | `bookmarks` | Links with title, URL, and optional icon |
 | [Reddit](https://www.reddit.com/) | `reddit` | Subreddits to merge into one feed |
 | [Hacker News](https://news.ycombinator.com/) | `hackernews` | No config |
@@ -138,3 +143,9 @@ On `429`, Labby waits at least one minute before another upstream request (longe
 Profile data also retains nullable `class` and `team`, all four class paths (including inactive `0 / 0` paths), earned stars, grade (`bronze`, `argent`, `or`; levels 1–4), and `treeBonusBp` in basis points (250 means +2.50%). Stars are taken from the API even when new quests have reopened a path. Transfer breakdowns preserve measured `actual`, purchased/gifted `credit`, and credited `total` values in bytes: uploaded total adds credit; downloaded total subtracts credit and is never negative. The ratio uses these credited totals. Blocked download reasons and Freeleech sources (`personal`, `campaign`, `window`) are preserved separately from their boolean status.
 
 C411’s `/api/auth/me` checks browser sessions and does not accept API keys. Labby uses the documented `GET https://c411.org/api/user/profile` endpoint with `Authorization: Bearer <token>`; see the [C411 integrations guide](https://c411.org/user/integrations/guide).
+
+### SiteWatcher
+
+Add **SiteWatcher** from Manage Services and enter the base URL of a published SiteWatcher status page — no credentials needed, e.g. `https://monitoring.example.com/demo`. Labby appends `/data` itself (pasting the full `…/data?days=7` URL also works). Pick a window of 1, 7, or 30 days; those are the only values a status page accepts.
+
+The card shows overall availability (`success_percent`), check/sample counts, and each published domain's current availability with its own success percentage for the window. It refreshes every minute by default. Missing or `unknown` values render as `—`/`Unknown` instead of failing the card.

@@ -36,6 +36,7 @@
     weather: '/icons/openweather.png',
     calendar: 'lucide:calendar',
     speedtest: '/icons/speedtest-tracker.svg',
+    sitewatcher: 'lucide:activity',
     bookmarks: 'lucide:layout-grid',
   };
 

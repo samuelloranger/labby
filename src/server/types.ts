@@ -278,6 +278,23 @@ export type SpeedtestPayload = {
   history: SpeedtestResult[];
 };
 
+export type SiteWatcherDomain = {
+  domain: string;
+  status: 'available' | 'unavailable' | 'paused' | 'no_recent_data' | 'unknown';
+  successPercent: number | null;
+  sampleCount: number | null;
+};
+
+export type SiteWatcherPayload = {
+  days: number;
+  timezone: string | null;
+  successPercent: number | null;
+  successful: number | null;
+  failed: number | null;
+  sampleCount: number | null;
+  domains: SiteWatcherDomain[];
+};
+
 export type SabnzbdSlot = {
   id: string;
   name: string;
@@ -314,7 +331,8 @@ export type ChannelPayload =
   | C411Payload
   | WeatherPayload
   | CalendarPayload
-  | SpeedtestPayload;
+  | SpeedtestPayload
+  | SiteWatcherPayload;
 
 export type ApiError = { error: string };
 

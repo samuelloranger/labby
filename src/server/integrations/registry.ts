@@ -15,6 +15,7 @@ import { getQBittorrentTorrents, type QbitConfig, qbittorrentAction } from './qb
 import { getRawkoonSummary, type RawkoonConfig } from './rawkoon';
 import { getRedditPosts, type RedditConfig } from './reddit';
 import { getSabnzbdQueue, type SabnzbdConfig, sabnzbdAction } from './sabnzbd';
+import { getSiteWatcherStatus, type SiteWatcherConfig } from './sitewatcher';
 import { getSpeedtestSummary, type SpeedtestConfig, triggerSpeedtestRun } from './speedtest';
 import {
   getTransmissionTorrents,
@@ -42,6 +43,7 @@ export type IntegrationType =
   | 'weather'
   | 'calendar'
   | 'speedtest'
+  | 'sitewatcher'
   | 'bookmarks';
 
 export type FieldDef = {
@@ -308,6 +310,16 @@ export const INTEGRATIONS: Record<IntegrationType, IntegrationDef> = {
     actions: {
       run: (c) => triggerSpeedtestRun(c as SpeedtestConfig),
     },
+  },
+  sitewatcher: {
+    label: 'SiteWatcher',
+    defaultRefreshSeconds: 60,
+    fields: [
+      { key: 'url', label: 'Status page URL' },
+      { key: 'days', label: 'Window (days)', kind: 'select', options: ['1', '7', '30'] },
+      MAX_FIELD,
+    ],
+    fetch: (c) => getSiteWatcherStatus(c as SiteWatcherConfig),
   },
   bookmarks: {
     label: 'Bookmarks',

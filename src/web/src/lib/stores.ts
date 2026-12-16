@@ -269,6 +269,23 @@ export type SpeedtestData = {
   history: SpeedtestResult[];
 };
 
+export type SiteWatcherDomain = {
+  domain: string;
+  status: 'available' | 'unavailable' | 'paused' | 'no_recent_data' | 'unknown';
+  successPercent: number | null;
+  sampleCount: number | null;
+};
+
+export type SiteWatcherData = {
+  days: number;
+  timezone: string | null;
+  successPercent: number | null;
+  successful: number | null;
+  failed: number | null;
+  sampleCount: number | null;
+  domains: SiteWatcherDomain[];
+};
+
 export type FeedPost = {
   title: string;
   url: string;
