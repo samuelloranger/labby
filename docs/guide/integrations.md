@@ -146,6 +146,6 @@ C411’s `/api/auth/me` checks browser sessions and does not accept API keys. La
 
 ### SiteWatcher
 
-Add **SiteWatcher** from Manage Services and enter the base URL of a published SiteWatcher status page — no credentials needed, e.g. `https://monitoring.example.com/demo`. Labby appends `/data` itself (pasting the full `…/data?days=7` URL also works). Pick a window of 1, 7, or 30 days; those are the only values a status page accepts.
+Add **SiteWatcher** from Manage Services and enter the base URL of a published SiteWatcher status page — no credentials needed, e.g. `https://monitoring.example.com/demo`. Labby appends `/data` itself; pasting the full `…/data` URL also works as the base (Labby strips the `/data` suffix). Any `?days=` in a pasted URL is ignored — set the Window field (1, 7, or 30 days) instead; those are the only values a status page accepts.
 
 The card shows overall availability (`success_percent`), check/sample counts, and each published domain's current availability with its own success percentage for the window. It refreshes every minute by default. Missing or `unknown` values render as `—`/`Unknown` instead of failing the card.
