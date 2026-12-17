@@ -90,18 +90,14 @@ function mediaTypeOf(
   return 'unknown';
 }
 
-// displayName is @AfterLoad-derived upstream (username || plexUsername ||
-// jellyfinUsername || email); email is deliberately not read here so a user
-// address never reaches the dashboard.
+// Upstream derives displayName as username || plexUsername ||
+// jellyfinUsername || email (User.ts setDisplayName), so displayName itself
+// must never be read here: for a user with no username it IS their email.
+// Fall through the same name fields minus the email fallback instead.
 function requestedByOf(raw: Record<string, unknown>): string | null {
   const user = record(raw.requestedBy);
   if (!user) return null;
-  return (
-    str(user.displayName) ??
-    str(user.username) ??
-    str(user.plexUsername) ??
-    str(user.jellyfinUsername)
-  );
+  return str(user.username) ?? str(user.plexUsername) ?? str(user.jellyfinUsername);
 }
 
 function pageInfoResults(body: Record<string, unknown>): number | null {
@@ -116,7 +112,10 @@ export async function getSeerrRequests(
 ): Promise<SeerrPayload | { error: string }> {
   const rawBase = normalizeBase(config.url);
   if (!rawBase) return { error: 'SEERR_URL not configured' };
-  const key = config.apiKey?.trim() || null;
+  // Config records are arbitrary JSON (z.record(z.unknown())), so a
+  // non-string apiKey must degrade to "not configured", never throw here
+  // outside soft() and 500 the data route.
+  const key = (typeof config.apiKey === 'string' ? config.apiKey.trim() : '') || null;
   if (!key) return { error: 'SEERR_API_KEY not configured' };
   const base = validatedBase(rawBase);
   if (!base) return { error: 'SEERR_URL is invalid' };

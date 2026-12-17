@@ -214,6 +214,62 @@ e2e('Jellyfin card shows recently added media and scrolls the poster strip', asy
   await page.close();
 });
 
+e2e('Seerr card shows pending/total, clamps max=0 to one row, and falls back when a poster fails', async () => {
+  const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+  const mk = (id: number, title: string, status: string) => ({
+    id: String(id),
+    title,
+    mediaType: id % 2 ? 'movie' : 'tv',
+    status,
+    requestedBy: 'sam',
+    requestedAt: '2026-12-15T10:20:30.000Z',
+    posterUrl: 'https://image.tmdb.org/t/p/w185/broken-poster.jpg',
+  });
+  const payload = {
+    pending: 2,
+    total: 17,
+    requests: [mk(1, 'Dune: Part Two', 'pending'), mk(2, 'Breaking Bad', 'approved'), mk(3, 'Arrival', 'declined')],
+  };
+  await page.route('**/api/integrations', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([
+        // max=0 must clamp to 1 like the server: one row plus "+2 more",
+        // never zero rows with a bogus "+3 more".
+        { id: 99, name: 'Seerr', type: 'seerr', config: { max: 0 }, enabled: true, refreshSeconds: 60, position: 0 },
+      ]),
+    }),
+  );
+  await page.route('**/api/integrations/99/data', (route) =>
+    route.fulfill({ contentType: 'application/json', body: JSON.stringify(payload) }),
+  );
+  // Poster host 404s: the img error path must swap in the fallback icon.
+  await page.route('https://image.tmdb.org/**', (route) =>
+    route.fulfill({ status: 404, body: 'nope' }),
+  );
+  await page.goto(BASE, { waitUntil: 'load' });
+
+  const card = page.locator('.card', { hasText: 'Pending requests' }).first();
+  await card.getByText('Dune: Part Two', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+  expect(await card.locator('.seerr-row').count()).toBe(1);
+  expect(await card.getByText('+2 more', { exact: true }).isVisible()).toBe(true);
+  expect(await card.getByText('Movie · Requested by sam · Dec 15', { exact: true }).isVisible()).toBe(true);
+  expect(await card.getByText('Pending', { exact: true }).isVisible()).toBe(true);
+
+  const gauges = await card.locator('.gauge .v').allTextContents();
+  expect(gauges).toEqual(['2', '17']);
+
+  // Poster 404 → img replaced by the Film fallback icon, title stays.
+  await page.waitForFunction(
+    () => document.querySelector('.seerr-poster img') === null,
+    null,
+    { timeout: 10_000 },
+  );
+  expect(await card.locator('.seerr-poster svg').count()).toBe(1);
+  expect(await card.getByText('Dune: Part Two', { exact: true }).isVisible()).toBe(true);
+  await page.close();
+});
+
 e2e('C411 Progress shows XP, avatars, retained stars and nullable classes on desktop and phone', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const pageErrors: string[] = [];

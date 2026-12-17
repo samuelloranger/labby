@@ -9,8 +9,24 @@
   const store = $derived(getStore(integrationId));
   const state = $derived($store as WidgetState<SeerrData>);
   const data = $derived(state.data);
-  const requests = $derived((data?.requests ?? []).slice(0, max));
+  // Same clamp as the server's resolveMax (seerr.ts): a stored max of 0 or
+  // negative would otherwise slice to nothing and print a bogus "+N more".
+  const effectiveMax = $derived.by(() => {
+    const n = Number(max);
+    return Number.isFinite(n) ? Math.min(20, Math.max(1, Math.round(n))) : 5;
+  });
+  const requests = $derived((data?.requests ?? []).slice(0, effectiveMax));
+  // Key poster failures by URL (like C411's failedAvatar === avatarSrc), not
+  // by request id: a later poll returning a different URL must retry it.
   let failedPosters = $state<Record<string, boolean>>({});
+
+  function posterFailed(url: string | null): boolean {
+    return url != null && failedPosters[url] === true;
+  }
+
+  function markPosterFailed(url: string | null) {
+    if (url) failedPosters[url] = true;
+  }
 
   const STATUS_LABELS: Record<SeerrData['requests'][number]['status'], string> = {
     pending: 'Pending',
@@ -77,12 +93,12 @@
         {#each requests as r (r.id)}
           <div class="seerr-row">
             <div class="poster seerr-poster">
-              {#if r.posterUrl && !failedPosters[r.id]}
+              {#if r.posterUrl && !posterFailed(r.posterUrl)}
                 <img
                   src={r.posterUrl}
                   alt=""
                   loading="lazy"
-                  onerror={() => (failedPosters[r.id] = true)}
+                  onerror={() => markPosterFailed(r.posterUrl)}
                 />
               {:else if r.mediaType === 'tv'}
                 <Tv size={18} aria-hidden="true" />
@@ -101,8 +117,8 @@
           </div>
         {/each}
       </div>
-      {#if (data.requests?.length ?? 0) > max}
-        <p class="seerr-more">+{(data.requests?.length ?? 0) - max} more</p>
+      {#if (data.requests?.length ?? 0) > effectiveMax}
+        <p class="seerr-more">+{(data.requests?.length ?? 0) - effectiveMax} more</p>
       {/if}
     {:else}
       <p class="state-msg empty">No requests yet</p>

@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test';
+import { normalizeBase } from './http';
 import { getSeerrRequests } from './seerr';
 
 // Shapes captured from Seerr v3.4.1 upstream source (server/routes/request.ts,
@@ -133,6 +134,91 @@ describe('Seerr client', () => {
       }
       expect(seen).toEqual([]);
     });
+  });
+
+  test('non-string url/apiKey config degrades to not-configured, never throws', async () => {
+    const seen: string[] = [];
+    await withFetch(router(seen), async () => {
+      // Integration config is arbitrary JSON; these must not reach .trim().
+      for (const url of [12345, null, {}, ['http://seerr.test']]) {
+        expect(
+          await getSeerrRequests({ url: url as unknown as string, apiKey: 'test-key' }),
+        ).toEqual({ error: 'SEERR_URL not configured' });
+      }
+      for (const apiKey of [12345, null, {}, ['test-key']]) {
+        expect(
+          await getSeerrRequests({ url: 'http://seerr.test', apiKey: apiKey as unknown as string }),
+        ).toEqual({ error: 'SEERR_API_KEY not configured' });
+      }
+      expect(seen).toEqual([]);
+    });
+    // The shared guard behind the url side.
+    expect(normalizeBase(' http://seerr.test/ ')).toBe('http://seerr.test');
+    expect(normalizeBase(12345 as unknown as string)).toBeNull();
+    expect(normalizeBase(undefined)).toBeNull();
+  });
+
+  test('displayName that upstream derived from email never reaches the payload', async () => {
+    const seen: string[] = [];
+    const emailPayload = {
+      pageInfo: { pages: 1, pageSize: 5, results: 2, page: 1 },
+      results: [
+        {
+          // No username/plex/jellyfin name: upstream setDisplayName() falls
+          // back to email, so displayName IS the address here.
+          id: 201,
+          status: 1,
+          type: 'movie',
+          createdAt: '2026-12-15T10:20:30.000Z',
+          requestedBy: {
+            id: 2,
+            displayName: 'leak-me-not@example.com',
+            email: 'leak-me-not@example.com',
+            username: null,
+            plexUsername: null,
+            jellyfinUsername: null,
+          },
+          media: { id: 55, tmdbId: 693134, tvdbId: null, mediaType: 'movie', status: 2 },
+          seasons: [],
+        },
+        {
+          // Same derived displayName, but a plex name exists: fall through to
+          // it, never the displayName/email.
+          id: 202,
+          status: 2,
+          type: 'tv',
+          createdAt: '2026-12-14T09:00:00.000Z',
+          requestedBy: {
+            id: 3,
+            displayName: 'leak-me-not@example.com',
+            email: 'leak-me-not@example.com',
+            username: null,
+            plexUsername: 'plexsam',
+            jellyfinUsername: null,
+          },
+          media: { id: 56, tmdbId: 1396, tvdbId: 121361, mediaType: 'tv', status: 3 },
+          seasons: [],
+        },
+      ],
+      serviceErrors: { radarr: [], sonarr: [] },
+    };
+    await withFetch(
+      router(seen, {
+        '/api/v1/request': async (url) =>
+          Response.json(
+            url.searchParams.get('filter') === 'pending' ? PENDING_PAYLOAD : emailPayload,
+          ),
+      }),
+      async () => {
+        const result = await getSeerrRequests({ url: 'http://seerr.test', apiKey: 'test-key' });
+        expect('requests' in result).toBe(true);
+        if (!('requests' in result)) return;
+        expect(result.requests).toHaveLength(2);
+        expect(result.requests[0].requestedBy).toBeNull();
+        expect(result.requests[1].requestedBy).toBe('plexsam');
+        expect(JSON.stringify(result)).not.toContain('leak-me-not@example.com');
+      },
+    );
   });
 
   test('maps pending count, recent requests, titles and posters', async () => {
