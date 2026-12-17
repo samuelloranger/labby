@@ -596,6 +596,21 @@ e2e('a very long unbroken integration name wraps inside its card, widget and set
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await noHScroll()).toBe(true);
 
+    // the torrent list modal takes the same name as its title: the panel,
+    // its meta line and the close button must stay inside the viewport
+    const torrentCard = page.locator('button.card.summary-card');
+    const modal = page.locator('dialog.modal-panel');
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      await torrentCard.click();
+      await modal.waitFor({ state: 'visible' });
+      expect(await modal.getByRole('button', { name: 'Close' }).isVisible()).toBe(true);
+      expect(await noHScroll()).toBe(true);
+      await modal.getByRole('button', { name: 'Close' }).click();
+      await modal.waitFor({ state: 'hidden' });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+
     await page.goto(`${BASE}/#settings`, { waitUntil: 'load' });
     await page.locator('.svc-title h3', { hasText: longName }).first().waitFor({ state: 'visible' });
     expect(await noHScroll()).toBe(true);
