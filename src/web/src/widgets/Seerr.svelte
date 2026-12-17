@@ -49,12 +49,23 @@
   // server also force-refreshes over SSE after a successful action.
   let pendingApprovals = $state<Record<string, boolean>>({});
   let optimisticApproved = $state<Record<string, boolean>>({});
+  let approveErrors = $state<Record<string, string>>({});
 
   function effectiveStatus(r: SeerrData['requests'][number]): SeerrData['requests'][number]['status'] {
     return r.id in optimisticApproved ? 'approved' : r.status;
   }
 
+  // Rows whose upstream payload carried no id get a synthetic one server-side
+  // (seerr.ts); those can never pass the action's positive-integer check, so
+  // they get no button at all instead of one that can only fail.
+  function isApprovableId(id: string): boolean {
+    return /^[1-9]\d*$/.test(id);
+  }
+
   async function approve(r: SeerrData['requests'][number]) {
+    const cleared = { ...approveErrors };
+    delete cleared[r.id];
+    approveErrors = cleared;
     optimisticApproved = { ...optimisticApproved, [r.id]: true };
     pendingApprovals = { ...pendingApprovals, [r.id]: true };
     try {
@@ -63,11 +74,18 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ args: [r.id] }),
       });
-      if (!res.ok) throw new Error('approve failed');
-    } catch {
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        throw new Error(typeof body?.error === 'string' && body.error ? body.error : 'Approve failed');
+      }
+    } catch (err) {
       const next = { ...optimisticApproved };
       delete next[r.id];
       optimisticApproved = next;
+      approveErrors = {
+        ...approveErrors,
+        [r.id]: err instanceof Error && err.message ? err.message : 'Approve failed',
+      };
     } finally {
       const p = { ...pendingApprovals };
       delete p[r.id];
@@ -75,13 +93,16 @@
     }
   }
 
-  // Drop the optimistic override once the live payload agrees.
+  // Drop the optimistic override (and any stale error) once live data agrees.
   $effect(() => {
     for (const r of state.data?.requests ?? []) {
-      if (r.id in optimisticApproved && r.status !== 'pending') {
+      if (r.status !== 'pending' && (r.id in optimisticApproved || r.id in approveErrors)) {
         const next = { ...optimisticApproved };
         delete next[r.id];
         optimisticApproved = next;
+        const errs = { ...approveErrors };
+        delete errs[r.id];
+        approveErrors = errs;
       }
     }
   });
@@ -165,15 +186,20 @@
               {#if metaLine(r)}
                 <div class="seerr-meta">{metaLine(r)}</div>
               {/if}
+              {#if approveErrors[r.id]}
+                <div class="seerr-error" role="alert">{approveErrors[r.id]}</div>
+              {/if}
             </div>
             <span class="dot {dotClass(status)}" aria-hidden="true"></span>
             <span class="seerr-status seerr-status-{status}">{STATUS_LABELS[status]}</span>
-            {#if data.canApprove && (status === 'pending' || pendingApprovals[r.id])}
+            {#if data.canApprove &&
+              isApprovableId(r.id) &&
+              (status === 'pending' || pendingApprovals[r.id])}
               <button
                 type="button"
                 class="seerr-approve"
                 title="Approve request"
-                aria-label="Approve request"
+                aria-label={`Approve request for ${r.title}`}
                 disabled={pendingApprovals[r.id] === true}
                 onclick={() => approve(r)}
               >
@@ -270,6 +296,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    margin-top: 2px;
+  }
+  .seerr-error {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--down);
     margin-top: 2px;
   }
   .seerr-status {

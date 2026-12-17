@@ -300,7 +300,7 @@ e2e('Seerr card shows pending/total, clamps max=0 to one row, and falls back whe
   expect(await titleLink.getAttribute('rel')).toContain('noreferrer');
 
   // The one visible row is pending and canApprove is true: Approve shows.
-  const approve = card.getByRole('button', { name: 'Approve request' });
+  const approve = card.getByRole('button', { name: 'Approve request for Dune: Part Two' });
   expect(await approve.count()).toBe(1);
   await approve.click();
   await page.waitForFunction(
@@ -335,6 +335,9 @@ e2e('Seerr Approve shows only on pending rows, and never when canApprove is fals
     mk('11', 'Pending Film', 'movie', 'pending', 'http://seerr.test:5055/movie/693134?manage=1'),
     mk('12', 'Done Series', 'tv', 'approved', 'http://seerr.test:5055/tv/1396?manage=1'),
     mk('13', 'Mystery Title', 'unknown', 'declined', null),
+    // Synthetic server id for a row whose upstream payload had no id: never
+    // approvable, so it must not render an Approve button even when pending.
+    mk('movie:693134:3', 'Synthetic Film', 'movie', 'pending', 'http://seerr.test:5055/movie/693134?manage=1'),
   ];
   await page.route('**/api/integrations', (route) =>
     route.fulfill({
@@ -347,29 +350,52 @@ e2e('Seerr Approve shows only on pending rows, and never when canApprove is fals
   await page.route('**/api/integrations/99/data', (route) =>
     route.fulfill({
       contentType: 'application/json',
-      body: JSON.stringify({ pending: 2, total: 3, canApprove, requests }),
+      body: JSON.stringify({ pending: 3, total: 4, canApprove, requests }),
+    }),
+  );
+  // Approve action fails here: the row must revert and say why, inline.
+  await page.route('**/api/integrations/99/action/approve', (route) =>
+    route.fulfill({
+      status: 502,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'Seerr approve failed: 503' }),
     }),
   );
   await page.goto(BASE, { waitUntil: 'load' });
 
   const card = page.locator('.card', { hasText: 'Pending requests' }).first();
   await card.getByText('Pending Film', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
-  expect(await card.locator('.seerr-row').count()).toBe(3);
+  expect(await card.locator('.seerr-row').count()).toBe(4);
 
-  // Approve on the pending row only — not the approved or declined rows.
-  expect(await card.getByRole('button', { name: 'Approve request' }).count()).toBe(1);
+  // Approve on the pending row only — not the approved/declined rows, and
+  // not the pending row with a synthetic (non-numeric) id. Each button's
+  // accessible name carries its title so rows are distinguishable.
+  expect(await card.getByRole('button', { name: /Approve request for/ }).count()).toBe(1);
+  const pendingApprove = card.getByRole('button', { name: 'Approve request for Pending Film' });
+  expect(await pendingApprove.getAttribute('aria-label')).toBe('Approve request for Pending Film');
   expect(await card.locator('.seerr-row', { hasText: 'Done Series' }).getByRole('button').count()).toBe(0);
+  expect(await card.locator('.seerr-row', { hasText: 'Synthetic Film' }).getByRole('button').count()).toBe(0);
   expect(
     await card.locator('.seerr-row', { hasText: 'Done Series' }).getByRole('link').getAttribute('href'),
   ).toBe('http://seerr.test:5055/tv/1396?manage=1');
   // No linkUrl → plain text title, no anchor.
   expect(await card.locator('.seerr-row', { hasText: 'Mystery Title' }).getByRole('link').count()).toBe(0);
 
+  // Failed approve: server error surfaces inline on the row, the optimistic
+  // flip reverts to Pending, and the button is usable again.
+  await pendingApprove.click();
+  const pendingRow = card.locator('.seerr-row', { hasText: 'Pending Film' });
+  await pendingRow.getByRole('alert').waitFor({ state: 'visible', timeout: 10_000 });
+  expect(await pendingRow.getByRole('alert').innerText()).toContain('Seerr approve failed: 503');
+  expect(await pendingRow.getByText('Pending', { exact: true }).isVisible()).toBe(true);
+  expect(await pendingApprove.count()).toBe(1);
+  expect(await pendingApprove.isEnabled()).toBe(true);
+
   // canApprove false (setting off or permission missing): no button anywhere.
   canApprove = false;
   await page.reload({ waitUntil: 'load' });
   await card.getByText('Pending Film', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
-  expect(await card.getByRole('button', { name: 'Approve request' }).count()).toBe(0);
+  expect(await card.getByRole('button', { name: /Approve request/ }).count()).toBe(0);
   await page.close();
 });
 
