@@ -555,6 +555,60 @@ e2e('C411 Progress shows XP, avatars, retained stars and nullable classes on des
   }
 }, 30_000);
 
+e2e('a very long unbroken integration name wraps inside its card, widget and settings alike', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const longName = 'Long-' + 'x'.repeat(120);
+  try {
+    await page.route('**/api/integrations', route => route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([
+        { id: 91, name: longName, type: 'monitor', config: {}, enabled: true, refreshSeconds: 30, position: 0 },
+        { id: 92, name: longName, type: 'c411', config: {}, enabled: true, refreshSeconds: 300, position: 1 },
+        { id: 93, name: longName, type: 'qbittorrent', config: {}, enabled: true, refreshSeconds: 30, position: 2 },
+      ]),
+    }));
+    await page.route('**/api/integrations/types', route => route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([
+        { type: 'monitor', label: 'Monitor', defaultRefreshSeconds: 30, fields: [] },
+        { type: 'c411', label: 'C411', defaultRefreshSeconds: 300, fields: [] },
+        { type: 'qbittorrent', label: 'qBittorrent', defaultRefreshSeconds: 30, fields: [] },
+      ]),
+    }));
+    await page.route('**/api/integrations/91/data', route => route.fulfill({
+      contentType: 'application/json', body: JSON.stringify({ sites: [] }),
+    }));
+    await page.route('**/api/integrations/92/data', route => route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        username: 'member', avatarUrl: null, level: 1, xpIntoLevel: 0, xpToNextLevel: 0,
+        updatedAt: Date.now(), zen: 0, uploaded: 0, downloaded: 0, ratio: 0,
+        downloadAllowed: true, blockedReason: null, freeleech: false, freeleechSources: [], team: null, class: null,
+      }),
+    }));
+    await page.route('**/api/integrations/93/data', route => route.fulfill({
+      contentType: 'application/json', body: JSON.stringify({ torrents: [], aggregateDlSpeed: 0, aggregateUpSpeed: 0 }),
+    }));
+    const noHScroll = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    await page.goto(BASE, { waitUntil: 'load' });
+    await page.getByText(longName, { exact: true }).first().waitFor({ state: 'visible' });
+    expect(await noHScroll()).toBe(true);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await noHScroll()).toBe(true);
+
+    await page.goto(`${BASE}/#settings`, { waitUntil: 'load' });
+    await page.locator('.svc-title h3', { hasText: longName }).first().waitFor({ state: 'visible' });
+    expect(await noHScroll()).toBe(true);
+    // the long-named card's own buttons stay on the card, reachable
+    const edit = page.locator('.svc-card', { hasText: longName }).getByRole('button', { name: 'Edit' }).first();
+    expect(await edit.isVisible()).toBe(true);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    expect(await noHScroll()).toBe(true);
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
 e2e('an unreachable service degrades to a down state, not a crash', async () => {
   const page = await browser.newPage();
   await page.goto(BASE, { waitUntil: 'load' });
