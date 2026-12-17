@@ -15,6 +15,7 @@ import { getQBittorrentTorrents, type QbitConfig, qbittorrentAction } from './qb
 import { getRawkoonSummary, type RawkoonConfig } from './rawkoon';
 import { getRedditPosts, type RedditConfig } from './reddit';
 import { getSabnzbdQueue, type SabnzbdConfig, sabnzbdAction } from './sabnzbd';
+import { getSeerrRequests, type SeerrConfig } from './seerr';
 import { getSiteWatcherStatus, type SiteWatcherConfig } from './sitewatcher';
 import { getSpeedtestSummary, type SpeedtestConfig, triggerSpeedtestRun } from './speedtest';
 import {
@@ -36,6 +37,7 @@ export type IntegrationType =
   | 'beszel'
   | 'radarr'
   | 'sonarr'
+  | 'seerr'
   | 'rawkoon'
   | 'c411'
   | 'reddit'
@@ -249,6 +251,16 @@ export const INTEGRATIONS: Record<IntegrationType, IntegrationDef> = {
       MAX_FIELD,
     ],
     fetch: (c) => getArrSummary(c as ArrConfig, 'sonarr'),
+  },
+  seerr: {
+    label: 'Seerr',
+    defaultRefreshSeconds: 60,
+    fields: [
+      { key: 'url', label: 'URL' },
+      { key: 'apiKey', label: 'API Key', secret: true },
+      MAX_FIELD,
+    ],
+    fetch: (c) => getSeerrRequests(c as SeerrConfig),
   },
   rawkoon: {
     label: 'Rawkoon',

@@ -295,6 +295,22 @@ export type SiteWatcherPayload = {
   domains: SiteWatcherDomain[];
 };
 
+export type SeerrRequest = {
+  id: string;
+  title: string;
+  mediaType: 'movie' | 'tv' | 'unknown';
+  status: 'pending' | 'approved' | 'declined' | 'failed' | 'completed' | 'unknown';
+  requestedBy: string | null;
+  requestedAt: string | null;
+  posterUrl: string | null;
+};
+
+export type SeerrPayload = {
+  pending: number | null;
+  total: number | null;
+  requests: SeerrRequest[];
+};
+
 export type SabnzbdSlot = {
   id: string;
   name: string;
@@ -332,7 +348,8 @@ export type ChannelPayload =
   | WeatherPayload
   | CalendarPayload
   | SpeedtestPayload
-  | SiteWatcherPayload;
+  | SiteWatcherPayload
+  | SeerrPayload;
 
 export type ApiError = { error: string };
 

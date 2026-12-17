@@ -286,6 +286,22 @@ export type SiteWatcherData = {
   domains: SiteWatcherDomain[];
 };
 
+export type SeerrRequestItem = {
+  id: string;
+  title: string;
+  mediaType: 'movie' | 'tv' | 'unknown';
+  status: 'pending' | 'approved' | 'declined' | 'failed' | 'completed' | 'unknown';
+  requestedBy: string | null;
+  requestedAt: string | null;
+  posterUrl: string | null;
+};
+
+export type SeerrData = {
+  pending: number | null;
+  total: number | null;
+  requests: SeerrRequestItem[];
+};
+
 export type FeedPost = {
   title: string;
   url: string;

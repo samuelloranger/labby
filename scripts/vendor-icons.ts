@@ -31,6 +31,7 @@ const SLUGS = [
   'docker',
   'radarr',
   'sonarr',
+  'seerr',
 ];
 
 await mkdir(OUT, { recursive: true });

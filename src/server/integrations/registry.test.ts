@@ -14,6 +14,7 @@ const ALL_TYPES: IntegrationType[] = [
   'beszel',
   'radarr',
   'sonarr',
+  'seerr',
   'rawkoon',
   'c411',
   'reddit',
@@ -39,8 +40,8 @@ const TYPES_WITHOUT_ACTIONS: IntegrationType[] = ALL_TYPES.filter(
 );
 
 describe('INTEGRATIONS registry', () => {
-  it('has exactly 21 entries', () => {
-    expect(Object.keys(INTEGRATIONS).length).toBe(21);
+  it('has exactly 22 entries', () => {
+    expect(Object.keys(INTEGRATIONS).length).toBe(22);
   });
 
   it('every type has a truthy label', () => {
@@ -186,6 +187,7 @@ describe('display-option fields', () => {
       'beszel',
       'radarr',
       'sonarr',
+      'seerr',
       'rawkoon',
       'reddit',
       'hackernews',
@@ -198,8 +200,8 @@ describe('display-option fields', () => {
 });
 
 describe('integrationTypes()', () => {
-  it('returns an array of 21 entries', () => {
-    expect(integrationTypes().length).toBe(21);
+  it('returns an array of 22 entries', () => {
+    expect(integrationTypes().length).toBe(22);
   });
 
   it('omits fetch and actions from entries', () => {
