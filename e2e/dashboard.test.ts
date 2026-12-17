@@ -214,6 +214,250 @@ e2e('Jellyfin card shows recently added media and scrolls the poster strip', asy
   await page.close();
 });
 
+e2e('Seerr card shows pending/total, clamps max=0 to one row, and falls back when a poster fails', async () => {
+  // Pin locale/timezone: the meta line's local date must not roll with the
+  // runner's TZ (e.g. Pacific/Kiritimati pushes Dec 15 10:20Z to Dec 16).
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 800 },
+    locale: 'en-US',
+    timezoneId: 'America/Toronto',
+  });
+  const linkUrls: Record<number, string> = {
+    1: 'http://seerr.test:5055/movie/693134?manage=1',
+    2: 'http://seerr.test:5055/tv/1396?manage=1',
+    3: 'http://seerr.test:5055/movie/329865?manage=1',
+  };
+  const mk = (id: number, title: string, status: string) => ({
+    id: String(id),
+    title,
+    mediaType: id % 2 ? 'movie' : 'tv',
+    status,
+    requestedBy: 'sam',
+    requestedAt: '2026-12-15T10:20:30.000Z',
+    posterUrl: 'https://image.tmdb.org/t/p/w185/broken-poster.jpg',
+    linkUrl: linkUrls[id],
+  });
+  const payload = {
+    pending: 2,
+    total: 17,
+    canApprove: true,
+    requests: [mk(1, 'Dune: Part Two', 'pending'), mk(2, 'Breaking Bad', 'approved'), mk(3, 'Arrival', 'declined')],
+  };
+  await page.route('**/api/integrations', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([
+        // max=0 must clamp to 1 like the server: one row plus "+2 more",
+        // never zero rows with a bogus "+3 more".
+        { id: 99, name: 'Seerr', type: 'seerr', config: { max: 0 }, enabled: true, refreshSeconds: 60, position: 0 },
+      ]),
+    }),
+  );
+  await page.route('**/api/integrations/99/data', (route) =>
+    route.fulfill({ contentType: 'application/json', body: JSON.stringify(payload) }),
+  );
+  // Poster host 404s: the img error path must swap in the fallback icon.
+  await page.route('https://image.tmdb.org/**', (route) =>
+    route.fulfill({ status: 404, body: 'nope' }),
+  );
+  const approvePosts: Array<Record<string, unknown> | null> = [];
+  await page.route('**/api/integrations/99/action/approve', async (route) => {
+    approvePosts.push(route.request().postDataJSON() as Record<string, unknown>);
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
+  await page.goto(BASE, { waitUntil: 'load' });
+
+  const card = page.locator('.card', { hasText: 'Pending requests' }).first();
+  await card.getByText('Dune: Part Two', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+  expect(await card.locator('.seerr-row').count()).toBe(1);
+  expect(await card.getByText('+2 more', { exact: true }).isVisible()).toBe(true);
+  const expectedDate = new Date(payload.requests[0].requestedAt).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'America/Toronto',
+  });
+  expect(
+    await card.getByText(`Movie · Requested by sam · ${expectedDate}`, { exact: true }).isVisible(),
+  ).toBe(true);
+  expect(await card.getByText('Pending', { exact: true }).isVisible()).toBe(true);
+
+  const gauges = await card.locator('.gauge .v').allTextContents();
+  expect(gauges).toEqual(['2', '17']);
+
+  // Poster 404 → img replaced by the Film fallback icon, title stays.
+  await page.waitForFunction(
+    () => document.querySelector('.seerr-poster img') === null,
+    null,
+    { timeout: 10_000 },
+  );
+  expect(await card.locator('.seerr-poster svg').count()).toBe(1);
+  expect(await card.getByText('Dune: Part Two', { exact: true }).isVisible()).toBe(true);
+
+  // Title deep-links into Seerr's manage panel for that title, new tab.
+  const titleLink = card.getByRole('link', { name: 'Dune: Part Two' });
+  expect(await titleLink.getAttribute('href')).toBe('http://seerr.test:5055/movie/693134?manage=1');
+  expect(await titleLink.getAttribute('target')).toBe('_blank');
+  expect(await titleLink.getAttribute('rel')).toContain('noreferrer');
+
+  // The one visible row is pending and canApprove is true: Approve shows.
+  const approve = card.getByRole('button', { name: 'Approve request for Dune: Part Two' });
+  expect(await approve.count()).toBe(1);
+  await approve.click();
+  await page.waitForFunction(
+    () => document.querySelector('.seerr-approve') === null,
+    null,
+    { timeout: 10_000 },
+  );
+  expect(approvePosts).toEqual([{ args: ['1'] }]);
+  // Optimistic flip: the row reads Approved until live data agrees.
+  expect(await card.getByText('Approved', { exact: true }).isVisible()).toBe(true);
+  await page.close();
+});
+
+e2e('Seerr Approve shows only on pending rows, and never when canApprove is false', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 800 },
+    locale: 'en-US',
+    timezoneId: 'America/Toronto',
+  });
+  const mk = (id: string, title: string, mediaType: string, status: string, linkUrl: string | null) => ({
+    id,
+    title,
+    mediaType,
+    status,
+    requestedBy: 'sam',
+    requestedAt: '2026-12-15T10:20:30.000Z',
+    posterUrl: null,
+    linkUrl,
+  });
+  let canApprove = true;
+  const requests = [
+    mk('11', 'Pending Film', 'movie', 'pending', 'http://seerr.test:5055/movie/693134?manage=1'),
+    mk('12', 'Done Series', 'tv', 'approved', 'http://seerr.test:5055/tv/1396?manage=1'),
+    mk('13', 'Mystery Title', 'unknown', 'declined', null),
+    // Synthetic server id for a row whose upstream payload had no id: never
+    // approvable, so it must not render an Approve button even when pending.
+    mk('movie:693134:3', 'Synthetic Film', 'movie', 'pending', 'http://seerr.test:5055/movie/693134?manage=1'),
+  ];
+  await page.route('**/api/integrations', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([
+        { id: 99, name: 'Seerr', type: 'seerr', config: { max: 5 }, enabled: true, refreshSeconds: 60, position: 0 },
+      ]),
+    }),
+  );
+  await page.route('**/api/integrations/99/data', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ pending: 3, total: 4, canApprove, requests }),
+    }),
+  );
+  // Approve action fails here: the row must revert and say why, inline.
+  await page.route('**/api/integrations/99/action/approve', (route) =>
+    route.fulfill({
+      status: 502,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'Seerr approve failed: 503' }),
+    }),
+  );
+  await page.goto(BASE, { waitUntil: 'load' });
+
+  const card = page.locator('.card', { hasText: 'Pending requests' }).first();
+  await card.getByText('Pending Film', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+  expect(await card.locator('.seerr-row').count()).toBe(4);
+
+  // Approve on the pending row only — not the approved/declined rows, and
+  // not the pending row with a synthetic (non-numeric) id. Each button's
+  // accessible name carries its title so rows are distinguishable.
+  expect(await card.getByRole('button', { name: /Approve request for/ }).count()).toBe(1);
+  const pendingApprove = card.getByRole('button', { name: 'Approve request for Pending Film' });
+  expect(await pendingApprove.getAttribute('aria-label')).toBe('Approve request for Pending Film');
+  expect(await card.locator('.seerr-row', { hasText: 'Done Series' }).getByRole('button').count()).toBe(0);
+  expect(await card.locator('.seerr-row', { hasText: 'Synthetic Film' }).getByRole('button').count()).toBe(0);
+  expect(
+    await card.locator('.seerr-row', { hasText: 'Done Series' }).getByRole('link').getAttribute('href'),
+  ).toBe('http://seerr.test:5055/tv/1396?manage=1');
+  // No linkUrl → plain text title, no anchor.
+  expect(await card.locator('.seerr-row', { hasText: 'Mystery Title' }).getByRole('link').count()).toBe(0);
+
+  // Failed approve: server error surfaces inline on the row, the optimistic
+  // flip reverts to Pending, and the button is usable again.
+  await pendingApprove.click();
+  const pendingRow = card.locator('.seerr-row', { hasText: 'Pending Film' });
+  await pendingRow.getByRole('alert').waitFor({ state: 'visible', timeout: 10_000 });
+  expect(await pendingRow.getByRole('alert').innerText()).toContain('Seerr approve failed: 503');
+  expect(await pendingRow.getByText('Pending', { exact: true }).isVisible()).toBe(true);
+  expect(await pendingApprove.count()).toBe(1);
+  expect(await pendingApprove.isEnabled()).toBe(true);
+
+  // canApprove false (setting off or permission missing): no button anywhere.
+  canApprove = false;
+  await page.reload({ waitUntil: 'load' });
+  await card.getByText('Pending Film', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+  expect(await card.getByRole('button', { name: /Approve request/ }).count()).toBe(0);
+  await page.close();
+});
+
+e2eLocalOnly('Settings form renders Allow quick approve unchecked by default and saves it checked', async () => {
+  const page = await browser.newPage();
+  const name = 'Seerr Form E2E';
+  try {
+    await page.goto(`${BASE}/#settings`, { waitUntil: 'load' });
+    await page.locator('.type-pick', { hasText: 'Seerr' }).first().waitFor({
+      state: 'visible',
+      timeout: 10_000,
+    });
+    await page.locator('.type-pick', { hasText: 'Seerr' }).first().click();
+
+    const dialog = page.locator('dialog[open]');
+    await dialog.waitFor({ state: 'visible', timeout: 5_000 });
+    const allowApprove = dialog.getByLabel('Allow quick approve');
+    // Generic boolean field: default off when adding a new Seerr integration.
+    expect(await allowApprove.isChecked()).toBe(false);
+
+    await dialog.locator('#int-name').fill(name);
+    await dialog.locator('#f-url').fill('http://127.0.0.1:5055');
+    await dialog.locator('#f-apiKey').fill('e2e-key');
+    await allowApprove.check();
+    expect(await allowApprove.isChecked()).toBe(true);
+
+    const saveRequest = page.waitForRequest(
+      (req) => req.url().endsWith('/api/integrations') && req.method() === 'POST',
+      { timeout: 10_000 },
+    );
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    const payload = (await saveRequest).postDataJSON() as {
+      type: string;
+      config: Record<string, unknown>;
+    };
+    expect(payload.type).toBe('seerr');
+    expect(payload.config.allowApprove).toBe(true);
+    await dialog.waitFor({ state: 'detached', timeout: 10_000 });
+
+    // Reopening the saved row for edit shows the checkbox checked.
+    const card = page.locator('.svc-card', { hasText: name }).first();
+    await card.waitFor({ state: 'visible', timeout: 10_000 });
+    await card.getByRole('button', { name: 'Edit' }).click();
+    const editDialog = page.locator('dialog[open]');
+    await editDialog.waitFor({ state: 'visible', timeout: 5_000 });
+    expect(await editDialog.getByLabel('Allow quick approve').isChecked()).toBe(true);
+    await editDialog.getByRole('button', { name: 'Cancel' }).click();
+    await editDialog.waitFor({ state: 'detached', timeout: 5_000 });
+  } finally {
+    await page.close();
+    // Clean up the integration the form created (by name, whatever state
+    // the test stopped in) so reruns start from the seeded board.
+    const rows = (await (await fetch(`${BASE}/api/integrations`)).json()) as Array<{
+      id: number;
+      name: string;
+    }>;
+    for (const row of rows.filter((r) => r.name === name)) {
+      await fetch(`${BASE}/api/integrations/${row.id}`, { method: 'DELETE' });
+    }
+  }
+}, 30_000);
+
 e2e('C411 Progress shows XP, avatars, retained stars and nullable classes on desktop and phone', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const pageErrors: string[] = [];

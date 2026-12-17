@@ -29,6 +29,7 @@
     beszel: 'di:beszel',
     radarr: 'di:radarr',
     sonarr: 'di:sonarr',
+    seerr: 'di:seerr',
     rawkoon: '/icons/rawkoon.png',
     c411: '/icons/c411.png',
     reddit: 'di:reddit',

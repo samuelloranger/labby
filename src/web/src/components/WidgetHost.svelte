@@ -14,6 +14,7 @@
   import Speedtest from '../widgets/Speedtest.svelte';
   import Bookmarks from '../widgets/Bookmarks.svelte';
   import SiteWatcher from '../widgets/SiteWatcher.svelte';
+  import Seerr from '../widgets/Seerr.svelte';
   import Sabnzbd from '../widgets/Sabnzbd.svelte';
   import type { IntegrationRow } from '$lib/types';
 
@@ -55,6 +56,8 @@
   <Speedtest {title} integrationId={id} max={c.max} />
 {:else if integration.type === 'sitewatcher'}
   <SiteWatcher {title} integrationId={id} max={c.max} />
+{:else if integration.type === 'seerr'}
+  <Seerr {title} integrationId={id} max={c.max} />
 {:else if integration.type === 'bookmarks'}
   <Bookmarks {title} integrationId={id} />
 {/if}

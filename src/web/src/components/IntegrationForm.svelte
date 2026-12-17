@@ -46,6 +46,7 @@
     const cfg: Record<string, unknown> = {};
     for (const f of fields) {
       if (f.kind === 'list') cfg[f.key] = [];
+      else if (f.kind === 'boolean') cfg[f.key] = false;
       else if (f.kind === 'number') cfg[f.key] = undefined;
       else if (f.kind === 'select') cfg[f.key] = f.options?.[0] ?? '';
       else cfg[f.key] = '';
@@ -248,7 +249,9 @@
 
     {#each meta.fields as field}
       <div class="field">
-        <label for={`f-${field.key}`}>{field.label}</label>
+        {#if field.kind !== 'boolean'}
+          <label for={`f-${field.key}`}>{field.label}</label>
+        {/if}
         {#if field.key === 'sites'}
           <div class="sites-editor">
             {#each sites(field.key) as site, i (i)}
@@ -365,6 +368,17 @@
               placeholder={tags(field.key).length ? 'Add another…' : 'Type and press Enter'}
             />
           </div>
+        {:else if field.kind === 'boolean'}
+          <label class="check-label" for={`f-${field.key}`}>
+            <input
+              type="checkbox"
+              id={`f-${field.key}`}
+              checked={formConfig[field.key] === true}
+              onchange={(e) =>
+                (formConfig = { ...formConfig, [field.key]: e.currentTarget.checked })}
+            />
+            {field.label}
+          </label>
         {:else if field.kind === 'select'}
           <select
             id={`f-${field.key}`}

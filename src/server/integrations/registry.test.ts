@@ -14,6 +14,7 @@ const ALL_TYPES: IntegrationType[] = [
   'beszel',
   'radarr',
   'sonarr',
+  'seerr',
   'rawkoon',
   'c411',
   'reddit',
@@ -32,6 +33,7 @@ const TYPES_WITH_ACTIONS: IntegrationType[] = [
   'sabnzbd',
   'adguard',
   'speedtest',
+  'seerr',
 ];
 
 const TYPES_WITHOUT_ACTIONS: IntegrationType[] = ALL_TYPES.filter(
@@ -39,8 +41,8 @@ const TYPES_WITHOUT_ACTIONS: IntegrationType[] = ALL_TYPES.filter(
 );
 
 describe('INTEGRATIONS registry', () => {
-  it('has exactly 21 entries', () => {
-    expect(Object.keys(INTEGRATIONS).length).toBe(21);
+  it('has exactly 22 entries', () => {
+    expect(Object.keys(INTEGRATIONS).length).toBe(22);
   });
 
   it('every type has a truthy label', () => {
@@ -115,6 +117,13 @@ describe('INTEGRATIONS registry', () => {
     expect(typeof actions!.run).toBe('function');
   });
 
+  it('seerr has action: approve and an allowApprove boolean field', () => {
+    const actions = INTEGRATIONS.seerr.actions;
+    expect(typeof actions?.approve).toBe('function');
+    const field = INTEGRATIONS.seerr.fields.find((f) => f.key === 'allowApprove');
+    expect(field?.kind).toBe('boolean');
+  });
+
   it('types without actions have no actions property', () => {
     for (const type of TYPES_WITHOUT_ACTIONS) {
       expect(INTEGRATIONS[type].actions).toBeUndefined();
@@ -186,6 +195,7 @@ describe('display-option fields', () => {
       'beszel',
       'radarr',
       'sonarr',
+      'seerr',
       'rawkoon',
       'reddit',
       'hackernews',
@@ -198,8 +208,8 @@ describe('display-option fields', () => {
 });
 
 describe('integrationTypes()', () => {
-  it('returns an array of 21 entries', () => {
-    expect(integrationTypes().length).toBe(21);
+  it('returns an array of 22 entries', () => {
+    expect(integrationTypes().length).toBe(22);
   });
 
   it('omits fetch and actions from entries', () => {

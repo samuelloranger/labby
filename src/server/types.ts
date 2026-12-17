@@ -295,6 +295,29 @@ export type SiteWatcherPayload = {
   domains: SiteWatcherDomain[];
 };
 
+export type SeerrRequest = {
+  id: string;
+  title: string;
+  mediaType: 'movie' | 'tv' | 'unknown';
+  status: 'pending' | 'approved' | 'declined' | 'failed' | 'completed' | 'unknown';
+  requestedBy: string | null;
+  requestedAt: string | null;
+  posterUrl: string | null;
+  // Deep link into Seerr: <base>/movie/{tmdbId}?manage=1 (or /tv/...), which
+  // opens that title's manage slide-over. Null when type/tmdbId do not allow
+  // building one from the validated base.
+  linkUrl: string | null;
+};
+
+export type SeerrPayload = {
+  pending: number | null;
+  total: number | null;
+  requests: SeerrRequest[];
+  // True only when the admin opted in (`allowApprove`) AND the API key's
+  // account holds ADMIN (2) or MANAGE_REQUESTS (16). Fail-closed otherwise.
+  canApprove: boolean;
+};
+
 export type SabnzbdSlot = {
   id: string;
   name: string;
@@ -332,7 +355,8 @@ export type ChannelPayload =
   | WeatherPayload
   | CalendarPayload
   | SpeedtestPayload
-  | SiteWatcherPayload;
+  | SiteWatcherPayload
+  | SeerrPayload;
 
 export type ApiError = { error: string };
 

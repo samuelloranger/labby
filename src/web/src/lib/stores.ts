@@ -286,6 +286,28 @@ export type SiteWatcherData = {
   domains: SiteWatcherDomain[];
 };
 
+export type SeerrRequestItem = {
+  id: string;
+  title: string;
+  mediaType: 'movie' | 'tv' | 'unknown';
+  status: 'pending' | 'approved' | 'declined' | 'failed' | 'completed' | 'unknown';
+  requestedBy: string | null;
+  requestedAt: string | null;
+  posterUrl: string | null;
+  // Deep link into Seerr's manage slide-over for this title; null = plain text.
+  linkUrl: string | null;
+};
+
+export type SeerrData = {
+  pending: number | null;
+  total: number | null;
+  requests: SeerrRequestItem[];
+  // Only true when the instance opted in and the API key holds ADMIN (2) or
+  // MANAGE_REQUESTS (16). Older cached payloads lack it — falsy hides the
+  // button, which is the safe direction.
+  canApprove: boolean;
+};
+
 export type FeedPost = {
   title: string;
   url: string;

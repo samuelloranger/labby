@@ -1,8 +1,9 @@
 export const TIMEOUT_MS = 15_000;
 
-// Trim, strip a trailing slash, treat empty as null.
+// Trim, strip a trailing slash, treat empty as null. Non-string config
+// (integration config is arbitrary JSON) is treated as missing, not thrown.
 export function normalizeBase(url?: string): string | null {
-  return url?.trim().replace(/\/$/, '') || null;
+  return (typeof url === 'string' ? url.trim().replace(/\/$/, '') : '') || null;
 }
 
 // Run a fetch flow; any thrown error becomes a soft { error } result.
