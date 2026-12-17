@@ -68,12 +68,25 @@ function validatedBase(base: string): string | null {
 
 // TMDB poster paths are relative ("/abc.jpg"); Seerr's own notifications
 // build them on image.tmdb.org (server/entity/MediaRequest.ts). An already
-// absolute URL is passed through untouched.
+// absolute URL is passed through only when it is on that same host: any
+// other absolute URL is dropped so a compromised/forked upstream cannot
+// make viewers' browsers load third-party (or plain-http) poster URLs.
 function posterUrl(value: unknown): string | null {
   const path = str(value);
   if (!path) return null;
-  if (/^https?:\/\//i.test(path)) return path;
+  if (/^https?:\/\//i.test(path)) {
+    return /^https:\/\/image\.tmdb\.org\//i.test(path) ? path : null;
+  }
   return `https://image.tmdb.org/t/p/w185${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+// Only scalar upstream ids are usable as row keys: stringifying an object
+// would collapse distinct rows onto "[object Object]". Anything else falls
+// back to the synthetic id, which can never pass the approve action's
+// positive-integer check.
+function requestId(rawId: unknown, synthetic: string): string {
+  if (typeof rawId === 'number' && Number.isFinite(rawId)) return String(rawId);
+  return str(rawId) ?? synthetic;
 }
 
 function requestStatus(raw: Record<string, unknown>): SeerrRequest['status'] {
@@ -156,6 +169,14 @@ function approveId(value: unknown): number | null {
 
 type MediaDetail = { title: string | null; posterUrl: string | null };
 
+// Titles/posters are static per TMDB id, so detail lookups are cached
+// across polls (same TTL pattern as registry.ts cachedRecent). The key
+// includes the validated base, so different instances never share entries,
+// and only successful lookups are cached — a failed one retries next poll.
+const DETAIL_TTL_MS = 5 * 60_000;
+const DETAIL_CACHE_MAX = 200;
+const detailCache = new Map<string, { at: number; value: MediaDetail }>();
+
 export async function getSeerrRequests(
   config: SeerrConfig,
 ): Promise<SeerrPayload | { error: string }> {
@@ -182,18 +203,28 @@ export async function getSeerrRequests(
   // and GET /api/v1/tv/{tmdbId} -> { name, posterPath } (server/routes/tv.ts
   // treats :id as a TMDB id, not tvdbId). A failed detail lookup degrades to
   // a placeholder title for that row only, never a card error. Details are
-  // deduped so two requests for the same title (e.g. seasons) fetch once.
-  const detailCache = new Map<string, Promise<MediaDetail | null>>();
+  // deduped within a poll so two requests for the same title (e.g. seasons)
+  // fetch once, and successful lookups are reused across polls via the
+  // module-level detailCache above.
+  const detailInflight = new Map<string, Promise<MediaDetail | null>>();
   function fetchDetail(
     type: SeerrRequest['mediaType'],
     tmdbId: number | null,
   ): Promise<MediaDetail | null> {
-    if (tmdbId === null || (type !== 'movie' && type !== 'tv')) {
+    if (
+      (type !== 'movie' && type !== 'tv') ||
+      tmdbId === null ||
+      !Number.isSafeInteger(tmdbId) ||
+      tmdbId <= 0
+    ) {
       return Promise.resolve(null);
     }
-    const cacheKey = `${type}:${tmdbId}`;
-    const cached = detailCache.get(cacheKey);
-    if (cached) return cached;
+    const cacheKey = `${base}|${type}:${tmdbId}`;
+    const hit = detailCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < DETAIL_TTL_MS) return Promise.resolve(hit.value);
+    if (hit) detailCache.delete(cacheKey);
+    const inflight = detailInflight.get(cacheKey);
+    if (inflight) return inflight;
     const pending = (async (): Promise<MediaDetail | null> => {
       try {
         const body = record(await fetchJson(`/api/v1/${type}/${tmdbId}`));
@@ -206,7 +237,16 @@ export async function getSeerrRequests(
         return null;
       }
     })();
-    detailCache.set(cacheKey, pending);
+    detailInflight.set(cacheKey, pending);
+    void pending.then((value) => {
+      if (value === null) return;
+      while (detailCache.size >= DETAIL_CACHE_MAX) {
+        const oldest = detailCache.keys().next().value;
+        if (oldest === undefined) break;
+        detailCache.delete(oldest);
+      }
+      detailCache.set(cacheKey, { at: Date.now(), value });
+    });
     return pending;
   }
 
@@ -240,7 +280,7 @@ export async function getSeerrRequests(
     let canApprove = false;
     if (allowApprove && meSettled.status === 'fulfilled') {
       const permissions = record(meSettled.value)?.permissions;
-      if (typeof permissions === 'number' && Number.isFinite(permissions)) {
+      if (typeof permissions === 'number' && Number.isInteger(permissions) && permissions >= 0) {
         canApprove =
           (permissions & PERMISSION_ADMIN) !== 0 ||
           (permissions & PERMISSION_MANAGE_REQUESTS) !== 0;
@@ -259,13 +299,13 @@ export async function getSeerrRequests(
         // read them anyway so a future/older shape that embeds them skips
         // the detail fetch.
         const inlineTitle =
-          str(media?.title) ?? str(media?.name) ?? str(raw?.title) ?? str(raw?.name);
-        const inlinePoster = posterUrl(media?.posterPath) ?? posterUrl(raw?.posterPath);
+          str(media?.title) ?? str(media?.name) ?? str(raw.title) ?? str(raw.name);
+        const inlinePoster = posterUrl(media?.posterPath) ?? posterUrl(raw.posterPath);
         const detail = inlineTitle && inlinePoster ? null : await fetchDetail(type, tmdbId);
         const fallbackTitle =
           type === 'tv' ? 'Unknown series' : type === 'movie' ? 'Unknown movie' : 'Unknown title';
         return {
-          id: String(raw.id ?? `${type}:${tmdbId ?? 'unknown'}:${index}`),
+          id: requestId(raw.id, `${type}:${tmdbId ?? 'unknown'}:${index}`),
           title: inlineTitle ?? detail?.title ?? fallbackTitle,
           mediaType: type,
           status: requestStatus(raw),

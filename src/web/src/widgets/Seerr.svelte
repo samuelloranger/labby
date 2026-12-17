@@ -93,8 +93,19 @@
     }
   }
 
-  // Drop the optimistic override (and any stale error) once live data agrees.
+  // Drop the optimistic override (and any stale error) once live data agrees,
+  // and prune poster-failure keys for URLs no longer in the list so the
+  // record does not grow for the page's lifetime.
   $effect(() => {
+    const currentUrls = new Set(
+      requests.map((r) => r.posterUrl).filter((u): u is string => u != null),
+    );
+    const staleUrls = Object.keys(failedPosters).filter((u) => !currentUrls.has(u));
+    if (staleUrls.length) {
+      const next = { ...failedPosters };
+      for (const u of staleUrls) delete next[u];
+      failedPosters = next;
+    }
     for (const r of state.data?.requests ?? []) {
       if (r.status !== 'pending' && (r.id in optimisticApproved || r.id in approveErrors)) {
         const next = { ...optimisticApproved };
@@ -155,6 +166,7 @@
       <div class="seerr-rows">
         {#each requests as r (r.id)}
           {@const status = effectiveStatus(r)}
+          {@const meta = metaLine(r)}
           <div class="seerr-row">
             <div class="poster seerr-poster">
               {#if r.posterUrl && !posterFailed(r.posterUrl)}
@@ -183,8 +195,8 @@
                   {r.title}
                 {/if}
               </div>
-              {#if metaLine(r)}
-                <div class="seerr-meta">{metaLine(r)}</div>
+              {#if meta}
+                <div class="seerr-meta">{meta}</div>
               {/if}
               {#if approveErrors[r.id]}
                 <div class="seerr-error" role="alert">{approveErrors[r.id]}</div>

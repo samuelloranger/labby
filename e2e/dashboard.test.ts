@@ -399,6 +399,65 @@ e2e('Seerr Approve shows only on pending rows, and never when canApprove is fals
   await page.close();
 });
 
+e2eLocalOnly('Settings form renders Allow quick approve unchecked by default and saves it checked', async () => {
+  const page = await browser.newPage();
+  const name = 'Seerr Form E2E';
+  try {
+    await page.goto(`${BASE}/#settings`, { waitUntil: 'load' });
+    await page.locator('.type-pick', { hasText: 'Seerr' }).first().waitFor({
+      state: 'visible',
+      timeout: 10_000,
+    });
+    await page.locator('.type-pick', { hasText: 'Seerr' }).first().click();
+
+    const dialog = page.locator('dialog[open]');
+    await dialog.waitFor({ state: 'visible', timeout: 5_000 });
+    const allowApprove = dialog.getByLabel('Allow quick approve');
+    // Generic boolean field: default off when adding a new Seerr integration.
+    expect(await allowApprove.isChecked()).toBe(false);
+
+    await dialog.locator('#int-name').fill(name);
+    await dialog.locator('#f-url').fill('http://127.0.0.1:5055');
+    await dialog.locator('#f-apiKey').fill('e2e-key');
+    await allowApprove.check();
+    expect(await allowApprove.isChecked()).toBe(true);
+
+    const saveRequest = page.waitForRequest(
+      (req) => req.url().endsWith('/api/integrations') && req.method() === 'POST',
+      { timeout: 10_000 },
+    );
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    const payload = (await saveRequest).postDataJSON() as {
+      type: string;
+      config: Record<string, unknown>;
+    };
+    expect(payload.type).toBe('seerr');
+    expect(payload.config.allowApprove).toBe(true);
+    await dialog.waitFor({ state: 'detached', timeout: 10_000 });
+
+    // Reopening the saved row for edit shows the checkbox checked.
+    const card = page.locator('.svc-card', { hasText: name }).first();
+    await card.waitFor({ state: 'visible', timeout: 10_000 });
+    await card.getByRole('button', { name: 'Edit' }).click();
+    const editDialog = page.locator('dialog[open]');
+    await editDialog.waitFor({ state: 'visible', timeout: 5_000 });
+    expect(await editDialog.getByLabel('Allow quick approve').isChecked()).toBe(true);
+    await editDialog.getByRole('button', { name: 'Cancel' }).click();
+    await editDialog.waitFor({ state: 'detached', timeout: 5_000 });
+  } finally {
+    await page.close();
+    // Clean up the integration the form created (by name, whatever state
+    // the test stopped in) so reruns start from the seeded board.
+    const rows = (await (await fetch(`${BASE}/api/integrations`)).json()) as Array<{
+      id: number;
+      name: string;
+    }>;
+    for (const row of rows.filter((r) => r.name === name)) {
+      await fetch(`${BASE}/api/integrations/${row.id}`, { method: 'DELETE' });
+    }
+  }
+}, 30_000);
+
 e2e('C411 Progress shows XP, avatars, retained stars and nullable classes on desktop and phone', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const pageErrors: string[] = [];

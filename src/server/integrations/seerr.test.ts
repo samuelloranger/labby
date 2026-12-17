@@ -113,6 +113,30 @@ function router(seen: string[], overrides: Record<string, (url: URL) => Promise<
   };
 }
 
+// One movie request entry with a caller-chosen upstream id / tmdbId, for the
+// malformed-id, poster and cache tests below. Each such test uses its own
+// base URL (and tmdbIds) because successful detail lookups are cached
+// across polls keyed by base + type + tmdbId.
+function entryWith(id: unknown, tmdbId: number) {
+  return {
+    id,
+    status: 1,
+    type: 'movie',
+    createdAt: '2026-12-15T10:20:30.000Z',
+    requestedBy: { id: 2, username: 'sam' },
+    media: { id: 55, tmdbId, tvdbId: null, mediaType: 'movie', status: 2 },
+    seasons: [],
+  };
+}
+
+function recentWith(results: unknown[]) {
+  return {
+    pageInfo: { pages: 1, pageSize: results.length, results: results.length, page: 1 },
+    results,
+    serviceErrors: { radarr: [], sonarr: [] },
+  };
+}
+
 describe('Seerr client', () => {
   test('reports missing or invalid config without fetching', async () => {
     const seen: string[] = [];
@@ -290,7 +314,12 @@ describe('Seerr client', () => {
         '/api/v1/tv/1396': async () => new Response('boom', { status: 500 }),
       }),
       async () => {
-        const result = await getSeerrRequests({ url: 'http://seerr.test', apiKey: 'test-key' });
+        // Unique base: successful details are cached across polls keyed by
+        // base, so this must not reuse another test's cached tv detail.
+        const result = await getSeerrRequests({
+          url: 'http://seerr-detail-failure.test',
+          apiKey: 'test-key',
+        });
         expect('requests' in result).toBe(true);
         if (!('requests' in result)) return;
         expect(result.requests[0].title).toBe('Dune: Part Two');
@@ -433,6 +462,9 @@ describe('Seerr client', () => {
       { me: { id: 1, permissions: 16 }, canApprove: true },
       { me: { id: 1, permissions: 18 }, canApprove: true },
       { me: { id: 1, permissions: 0 }, canApprove: false },
+      { me: { id: 1, permissions: 1 }, canApprove: false },
+      { me: { id: 1, permissions: -2 }, canApprove: false },
+      { me: { id: 1, permissions: 16.9 }, canApprove: false },
       { me: { id: 1, permissions: 32 }, canApprove: false },
       { me: { id: 1, permissions: 16384 }, canApprove: false },
       { me: { id: 1 }, canApprove: false },
@@ -515,6 +547,229 @@ describe('Seerr client', () => {
       // No credentials ever ride along in a link.
       expect(JSON.stringify(result.requests)).not.toContain('test-key');
     });
+  });
+
+  test('non-scalar or missing upstream ids fall back to synthetic ids; scalar ids pass through', async () => {
+    const seen: string[] = [];
+    const tmdbIds = [910001, 910002, 910003, 910004, 910005];
+    const overrides: Record<string, (url: URL) => Promise<Response>> = {
+      '/api/v1/request': async (url) =>
+        Response.json(
+          url.searchParams.get('filter') === 'pending'
+            ? PENDING_PAYLOAD
+            : recentWith([
+                entryWith({}, 910001),
+                // undefined is dropped by JSON serialization: a missing id.
+                entryWith(undefined, 910002),
+                entryWith(302, 910003),
+                entryWith('req-abc', 910004),
+                entryWith('   ', 910005),
+              ]),
+        ),
+    };
+    for (const tmdbId of tmdbIds) {
+      overrides[`/api/v1/movie/${tmdbId}`] = async () =>
+        Response.json({ title: `Movie ${tmdbId}`, posterPath: `/${tmdbId}.jpg` });
+    }
+    await withFetch(router(seen, overrides), async () => {
+      const result = await getSeerrRequests({
+        url: 'http://seerr-ids.test',
+        apiKey: 'test-key',
+      });
+      expect('requests' in result).toBe(true);
+      if (!('requests' in result)) return;
+      expect(result.requests.map((r) => r.id)).toEqual([
+        'movie:910001:0',
+        'movie:910002:1',
+        '302',
+        'req-abc',
+        'movie:910005:4',
+      ]);
+      expect(JSON.stringify(result)).not.toContain('[object Object]');
+    });
+  });
+
+  test('poster URLs: only image.tmdb.org absolute URLs pass; other hosts drop to no poster', async () => {
+    const cases = [
+      {
+        base: 'http://seerr-poster-attacker.test',
+        tmdbId: 920001,
+        posterPath: 'https://attacker.example/x.gif',
+        expected: null,
+      },
+      {
+        base: 'http://seerr-poster-tmdb.test',
+        tmdbId: 920002,
+        posterPath: 'https://image.tmdb.org/t/p/w185/x.jpg',
+        expected: 'https://image.tmdb.org/t/p/w185/x.jpg',
+      },
+      {
+        base: 'http://seerr-poster-relative.test',
+        tmdbId: 920003,
+        posterPath: '/x.jpg',
+        expected: 'https://image.tmdb.org/t/p/w185/x.jpg',
+      },
+      {
+        base: 'http://seerr-poster-http.test',
+        tmdbId: 920004,
+        posterPath: 'http://image.tmdb.org/t/p/w185/x.jpg',
+        expected: null,
+      },
+    ];
+    for (const { base, tmdbId, posterPath, expected } of cases) {
+      const seen: string[] = [];
+      await withFetch(
+        router(seen, {
+          '/api/v1/request': async (url) =>
+            Response.json(
+              url.searchParams.get('filter') === 'pending'
+                ? PENDING_PAYLOAD
+                : recentWith([entryWith(401, tmdbId)]),
+            ),
+          [`/api/v1/movie/${tmdbId}`]: async () =>
+            Response.json({ title: 'Poster Film', posterPath }),
+        }),
+        async () => {
+          const result = await getSeerrRequests({ url: base, apiKey: 'test-key' });
+          expect('requests' in result).toBe(true);
+          if (!('requests' in result)) return;
+          expect(result.requests).toHaveLength(1);
+          expect(result.requests[0].title).toBe('Poster Film');
+          expect(result.requests[0].posterUrl).toBe(expected);
+        },
+      );
+    }
+  });
+
+  test('tmdbId 0 issues no detail fetch and renders the placeholder', async () => {
+    const seen: string[] = [];
+    await withFetch(
+      router(seen, {
+        '/api/v1/request': async (url) =>
+          Response.json(
+            url.searchParams.get('filter') === 'pending'
+              ? PENDING_PAYLOAD
+              : recentWith([entryWith(402, 0)]),
+          ),
+      }),
+      async () => {
+        const result = await getSeerrRequests({
+          url: 'http://seerr-zero.test',
+          apiKey: 'test-key',
+        });
+        expect('requests' in result).toBe(true);
+        if (!('requests' in result)) return;
+        expect(result.requests[0].title).toBe('Unknown movie');
+        expect(result.requests[0].posterUrl).toBeNull();
+        expect(result.requests[0].linkUrl).toBeNull();
+        expect(seen.some((u) => u.includes('/api/v1/movie/0'))).toBe(false);
+      },
+    );
+  });
+
+  test('successful detail lookups are reused across polls for the same base', async () => {
+    const seen: string[] = [];
+    let detailCalls = 0;
+    await withFetch(
+      router(seen, {
+        '/api/v1/request': async (url) =>
+          Response.json(
+            url.searchParams.get('filter') === 'pending'
+              ? PENDING_PAYLOAD
+              : recentWith([entryWith(501, 930001)]),
+          ),
+        '/api/v1/movie/930001': async () => {
+          detailCalls++;
+          return Response.json({ title: 'Cached Film', posterPath: '/cached.jpg' });
+        },
+      }),
+      async () => {
+        const config = { url: 'http://seerr-cache.test', apiKey: 'test-key' };
+        const first = await getSeerrRequests(config);
+        expect('requests' in first && first.requests[0].title).toBe('Cached Film');
+        expect(detailCalls).toBe(1);
+
+        const second = await getSeerrRequests(config);
+        expect('requests' in second && second.requests[0].title).toBe('Cached Film');
+        expect('requests' in second && second.requests[0].posterUrl).toBe(
+          'https://image.tmdb.org/t/p/w185/cached.jpg',
+        );
+        // Second poll reuses the cached detail but still re-lists requests.
+        expect(detailCalls).toBe(1);
+        expect(seen.filter((u) => u.includes('/api/v1/request?take=')).length).toBe(2);
+      },
+    );
+  });
+
+  test('a failed detail lookup is not cached; the next poll retries it', async () => {
+    const seen: string[] = [];
+    let detailCalls = 0;
+    let failDetail = true;
+    await withFetch(
+      router(seen, {
+        '/api/v1/request': async (url) =>
+          Response.json(
+            url.searchParams.get('filter') === 'pending'
+              ? PENDING_PAYLOAD
+              : recentWith([entryWith(502, 930002)]),
+          ),
+        '/api/v1/movie/930002': async () => {
+          detailCalls++;
+          return failDetail
+            ? new Response('boom', { status: 500 })
+            : Response.json({ title: 'Recovered Film', posterPath: '/r.jpg' });
+        },
+      }),
+      async () => {
+        const config = { url: 'http://seerr-cache-fail.test', apiKey: 'test-key' };
+        const first = await getSeerrRequests(config);
+        expect('requests' in first && first.requests[0].title).toBe('Unknown movie');
+        expect('requests' in first && first.requests[0].posterUrl).toBeNull();
+        expect(detailCalls).toBe(1);
+
+        failDetail = false;
+        const second = await getSeerrRequests(config);
+        expect('requests' in second && second.requests[0].title).toBe('Recovered Film');
+        expect(detailCalls).toBe(2);
+      },
+    );
+  });
+
+  test('detail cache is keyed by base: different instances do not share entries', async () => {
+    const seen: string[] = [];
+    const detailCallsByHost = new Map<string, number>();
+    await withFetch(
+      router(seen, {
+        '/api/v1/request': async (url) =>
+          Response.json(
+            url.searchParams.get('filter') === 'pending'
+              ? PENDING_PAYLOAD
+              : recentWith([entryWith(503, 930003)]),
+          ),
+        '/api/v1/movie/930003': async (url) => {
+          detailCallsByHost.set(url.hostname, (detailCallsByHost.get(url.hostname) ?? 0) + 1);
+          return Response.json({
+            title: url.hostname === 'seerr-cache-a.test' ? 'From A' : 'From B',
+            posterPath: '/shared.jpg',
+          });
+        },
+      }),
+      async () => {
+        const a = await getSeerrRequests({ url: 'http://seerr-cache-a.test', apiKey: 'test-key' });
+        expect('requests' in a && a.requests[0].title).toBe('From A');
+
+        const b = await getSeerrRequests({ url: 'http://seerr-cache-b.test', apiKey: 'test-key' });
+        expect('requests' in b && b.requests[0].title).toBe('From B');
+
+        const aAgain = await getSeerrRequests({
+          url: 'http://seerr-cache-a.test',
+          apiKey: 'test-key',
+        });
+        expect('requests' in aAgain && aAgain.requests[0].title).toBe('From A');
+        expect(detailCallsByHost.get('seerr-cache-a.test')).toBe(1);
+        expect(detailCallsByHost.get('seerr-cache-b.test')).toBe(1);
+      },
+    );
   });
 });
 
