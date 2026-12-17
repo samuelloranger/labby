@@ -215,7 +215,13 @@ e2e('Jellyfin card shows recently added media and scrolls the poster strip', asy
 });
 
 e2e('Seerr card shows pending/total, clamps max=0 to one row, and falls back when a poster fails', async () => {
-  const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+  // Pin locale/timezone: the meta line's local date must not roll with the
+  // runner's TZ (e.g. Pacific/Kiritimati pushes Dec 15 10:20Z to Dec 16).
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 800 },
+    locale: 'en-US',
+    timezoneId: 'America/Toronto',
+  });
   const mk = (id: number, title: string, status: string) => ({
     id: String(id),
     title,
@@ -253,7 +259,14 @@ e2e('Seerr card shows pending/total, clamps max=0 to one row, and falls back whe
   await card.getByText('Dune: Part Two', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
   expect(await card.locator('.seerr-row').count()).toBe(1);
   expect(await card.getByText('+2 more', { exact: true }).isVisible()).toBe(true);
-  expect(await card.getByText('Movie · Requested by sam · Dec 15', { exact: true }).isVisible()).toBe(true);
+  const expectedDate = new Date(payload.requests[0].requestedAt).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'America/Toronto',
+  });
+  expect(
+    await card.getByText(`Movie · Requested by sam · ${expectedDate}`, { exact: true }).isVisible(),
+  ).toBe(true);
   expect(await card.getByText('Pending', { exact: true }).isVisible()).toBe(true);
 
   const gauges = await card.locator('.gauge .v').allTextContents();
