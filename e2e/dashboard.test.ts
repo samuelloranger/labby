@@ -222,6 +222,11 @@ e2e('Seerr card shows pending/total, clamps max=0 to one row, and falls back whe
     locale: 'en-US',
     timezoneId: 'America/Toronto',
   });
+  const linkUrls: Record<number, string> = {
+    1: 'http://seerr.test:5055/movie/693134?manage=1',
+    2: 'http://seerr.test:5055/tv/1396?manage=1',
+    3: 'http://seerr.test:5055/movie/329865?manage=1',
+  };
   const mk = (id: number, title: string, status: string) => ({
     id: String(id),
     title,
@@ -230,10 +235,12 @@ e2e('Seerr card shows pending/total, clamps max=0 to one row, and falls back whe
     requestedBy: 'sam',
     requestedAt: '2026-12-15T10:20:30.000Z',
     posterUrl: 'https://image.tmdb.org/t/p/w185/broken-poster.jpg',
+    linkUrl: linkUrls[id],
   });
   const payload = {
     pending: 2,
     total: 17,
+    canApprove: true,
     requests: [mk(1, 'Dune: Part Two', 'pending'), mk(2, 'Breaking Bad', 'approved'), mk(3, 'Arrival', 'declined')],
   };
   await page.route('**/api/integrations', (route) =>
@@ -253,6 +260,11 @@ e2e('Seerr card shows pending/total, clamps max=0 to one row, and falls back whe
   await page.route('https://image.tmdb.org/**', (route) =>
     route.fulfill({ status: 404, body: 'nope' }),
   );
+  const approvePosts: Array<Record<string, unknown> | null> = [];
+  await page.route('**/api/integrations/99/action/approve', async (route) => {
+    approvePosts.push(route.request().postDataJSON() as Record<string, unknown>);
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
   await page.goto(BASE, { waitUntil: 'load' });
 
   const card = page.locator('.card', { hasText: 'Pending requests' }).first();
@@ -280,6 +292,84 @@ e2e('Seerr card shows pending/total, clamps max=0 to one row, and falls back whe
   );
   expect(await card.locator('.seerr-poster svg').count()).toBe(1);
   expect(await card.getByText('Dune: Part Two', { exact: true }).isVisible()).toBe(true);
+
+  // Title deep-links into Seerr's manage panel for that title, new tab.
+  const titleLink = card.getByRole('link', { name: 'Dune: Part Two' });
+  expect(await titleLink.getAttribute('href')).toBe('http://seerr.test:5055/movie/693134?manage=1');
+  expect(await titleLink.getAttribute('target')).toBe('_blank');
+  expect(await titleLink.getAttribute('rel')).toContain('noreferrer');
+
+  // The one visible row is pending and canApprove is true: Approve shows.
+  const approve = card.getByRole('button', { name: 'Approve request' });
+  expect(await approve.count()).toBe(1);
+  await approve.click();
+  await page.waitForFunction(
+    () => document.querySelector('.seerr-approve') === null,
+    null,
+    { timeout: 10_000 },
+  );
+  expect(approvePosts).toEqual([{ args: ['1'] }]);
+  // Optimistic flip: the row reads Approved until live data agrees.
+  expect(await card.getByText('Approved', { exact: true }).isVisible()).toBe(true);
+  await page.close();
+});
+
+e2e('Seerr Approve shows only on pending rows, and never when canApprove is false', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 800 },
+    locale: 'en-US',
+    timezoneId: 'America/Toronto',
+  });
+  const mk = (id: string, title: string, mediaType: string, status: string, linkUrl: string | null) => ({
+    id,
+    title,
+    mediaType,
+    status,
+    requestedBy: 'sam',
+    requestedAt: '2026-12-15T10:20:30.000Z',
+    posterUrl: null,
+    linkUrl,
+  });
+  let canApprove = true;
+  const requests = [
+    mk('11', 'Pending Film', 'movie', 'pending', 'http://seerr.test:5055/movie/693134?manage=1'),
+    mk('12', 'Done Series', 'tv', 'approved', 'http://seerr.test:5055/tv/1396?manage=1'),
+    mk('13', 'Mystery Title', 'unknown', 'declined', null),
+  ];
+  await page.route('**/api/integrations', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([
+        { id: 99, name: 'Seerr', type: 'seerr', config: { max: 5 }, enabled: true, refreshSeconds: 60, position: 0 },
+      ]),
+    }),
+  );
+  await page.route('**/api/integrations/99/data', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ pending: 2, total: 3, canApprove, requests }),
+    }),
+  );
+  await page.goto(BASE, { waitUntil: 'load' });
+
+  const card = page.locator('.card', { hasText: 'Pending requests' }).first();
+  await card.getByText('Pending Film', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+  expect(await card.locator('.seerr-row').count()).toBe(3);
+
+  // Approve on the pending row only — not the approved or declined rows.
+  expect(await card.getByRole('button', { name: 'Approve request' }).count()).toBe(1);
+  expect(await card.locator('.seerr-row', { hasText: 'Done Series' }).getByRole('button').count()).toBe(0);
+  expect(
+    await card.locator('.seerr-row', { hasText: 'Done Series' }).getByRole('link').getAttribute('href'),
+  ).toBe('http://seerr.test:5055/tv/1396?manage=1');
+  // No linkUrl → plain text title, no anchor.
+  expect(await card.locator('.seerr-row', { hasText: 'Mystery Title' }).getByRole('link').count()).toBe(0);
+
+  // canApprove false (setting off or permission missing): no button anywhere.
+  canApprove = false;
+  await page.reload({ waitUntil: 'load' });
+  await card.getByText('Pending Film', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+  expect(await card.getByRole('button', { name: 'Approve request' }).count()).toBe(0);
   await page.close();
 });
 

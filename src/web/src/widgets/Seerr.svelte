@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Film, Tv } from '@lucide/svelte';
+  import { Check, Film, Tv } from '@lucide/svelte';
   import Icon from '../components/Icon.svelte';
   import { getStore, type SeerrData, type WidgetState } from '$lib/stores';
 
@@ -43,6 +43,48 @@
     if (status === 'failed') return 'down';
     return '';
   }
+
+  // Same pending/optimistic pattern as Sabnzbd/Docker: flip to approved on
+  // click, revert on failure, drop the override once live data agrees. The
+  // server also force-refreshes over SSE after a successful action.
+  let pendingApprovals = $state<Record<string, boolean>>({});
+  let optimisticApproved = $state<Record<string, boolean>>({});
+
+  function effectiveStatus(r: SeerrData['requests'][number]): SeerrData['requests'][number]['status'] {
+    return r.id in optimisticApproved ? 'approved' : r.status;
+  }
+
+  async function approve(r: SeerrData['requests'][number]) {
+    optimisticApproved = { ...optimisticApproved, [r.id]: true };
+    pendingApprovals = { ...pendingApprovals, [r.id]: true };
+    try {
+      const res = await fetch(`/api/integrations/${integrationId}/action/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ args: [r.id] }),
+      });
+      if (!res.ok) throw new Error('approve failed');
+    } catch {
+      const next = { ...optimisticApproved };
+      delete next[r.id];
+      optimisticApproved = next;
+    } finally {
+      const p = { ...pendingApprovals };
+      delete p[r.id];
+      pendingApprovals = p;
+    }
+  }
+
+  // Drop the optimistic override once the live payload agrees.
+  $effect(() => {
+    for (const r of state.data?.requests ?? []) {
+      if (r.id in optimisticApproved && r.status !== 'pending') {
+        const next = { ...optimisticApproved };
+        delete next[r.id];
+        optimisticApproved = next;
+      }
+    }
+  });
 
   function metaLine(r: SeerrData['requests'][number]): string {
     const parts: string[] = [];
@@ -91,6 +133,7 @@
            two columns, which crushes poster + title + status into truncation. -->
       <div class="seerr-rows">
         {#each requests as r (r.id)}
+          {@const status = effectiveStatus(r)}
           <div class="seerr-row">
             <div class="poster seerr-poster">
               {#if r.posterUrl && !posterFailed(r.posterUrl)}
@@ -107,13 +150,36 @@
               {/if}
             </div>
             <div class="seerr-info">
-              <div class="seerr-title" title={r.title}>{r.title}</div>
+              <div class="seerr-title" title={r.title}>
+                {#if r.linkUrl}
+                  <a
+                    class="seerr-title-link"
+                    href={r.linkUrl}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >{r.title}</a>
+                {:else}
+                  {r.title}
+                {/if}
+              </div>
               {#if metaLine(r)}
                 <div class="seerr-meta">{metaLine(r)}</div>
               {/if}
             </div>
-            <span class="dot {dotClass(r.status)}" aria-hidden="true"></span>
-            <span class="seerr-status seerr-status-{r.status}">{STATUS_LABELS[r.status]}</span>
+            <span class="dot {dotClass(status)}" aria-hidden="true"></span>
+            <span class="seerr-status seerr-status-{status}">{STATUS_LABELS[status]}</span>
+            {#if data.canApprove && (status === 'pending' || pendingApprovals[r.id])}
+              <button
+                type="button"
+                class="seerr-approve"
+                title="Approve request"
+                aria-label="Approve request"
+                disabled={pendingApprovals[r.id] === true}
+                onclick={() => approve(r)}
+              >
+                <Check size={13} aria-hidden="true" />Approve
+              </button>
+            {/if}
           </div>
         {/each}
       </div>
@@ -161,6 +227,42 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .seerr-title-link {
+    color: inherit;
+    text-decoration: none;
+  }
+  .seerr-title-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .seerr-approve {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+    min-height: 26px;
+    padding: 4px 9px;
+    border: 1px solid var(--glass-brd);
+    border-radius: var(--pill, 999px);
+    background: var(--surface-2);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.72rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition:
+      background 0.15s var(--ease),
+      color 0.15s var(--ease);
+  }
+  .seerr-approve:hover:not(:disabled) {
+    background: var(--ok);
+    border-color: var(--ok);
+    color: #fff;
+  }
+  .seerr-approve:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
   .seerr-meta {
     font-size: 0.74rem;

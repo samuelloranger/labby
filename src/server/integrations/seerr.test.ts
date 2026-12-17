@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test';
 import { normalizeBase } from './http';
-import { getSeerrRequests } from './seerr';
+import { getSeerrRequests, seerrAction } from './seerr';
 
 // Shapes captured from Seerr v3.4.1 upstream source (server/routes/request.ts,
 // server/routes/movie.ts, server/routes/tv.ts, server/entity/Media.ts):
@@ -241,6 +241,7 @@ describe('Seerr client', () => {
         requestedBy: 'sam',
         requestedAt: '2026-12-15T10:20:30.000Z',
         posterUrl: 'https://image.tmdb.org/t/p/w185/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg',
+        linkUrl: 'http://seerr.test:5055/movie/693134?manage=1',
       });
       expect(result.requests[1]).toEqual({
         id: '102',
@@ -250,6 +251,7 @@ describe('Seerr client', () => {
         requestedBy: 'alex',
         requestedAt: '2026-12-14T09:00:00.000Z',
         posterUrl: 'https://image.tmdb.org/t/p/w185/ggFHVNu6YYI5L9pCfOacjizRGt.jpg',
+        linkUrl: 'http://seerr.test:5055/tv/1396?manage=1',
       });
       // Duplicate movie reuses the deduped detail lookup.
       expect(result.requests[2].title).toBe('Dune: Part Two');
@@ -263,7 +265,11 @@ describe('Seerr client', () => {
         requestedBy: null,
         requestedAt: '2026-12-12T08:00:00.000Z',
         posterUrl: null,
+        linkUrl: null,
       });
+      // allowApprove defaults off: no auth/me call, button capability false.
+      expect(result.canApprove).toBe(false);
+      expect(seen.some((u) => u.includes('/api/v1/auth/me'))).toBe(false);
 
       // Requested-by email from upstream must never reach the dashboard.
       expect(JSON.stringify(result)).not.toContain('leak-me-not@example.com');
@@ -363,6 +369,7 @@ describe('Seerr client', () => {
           pending: 0,
           total: 0,
           requests: [],
+          canApprove: false,
         });
       },
     );
@@ -418,5 +425,214 @@ describe('Seerr client', () => {
         expect('error' in result).toBe(true);
       },
     );
+  });
+
+  test('canApprove follows ADMIN (2) / MANAGE_REQUESTS (16) bits, fail-closed otherwise', async () => {
+    const cases: Array<{ me: Record<string, unknown>; canApprove: boolean }> = [
+      { me: { id: 1, permissions: 2 }, canApprove: true },
+      { me: { id: 1, permissions: 16 }, canApprove: true },
+      { me: { id: 1, permissions: 18 }, canApprove: true },
+      { me: { id: 1, permissions: 0 }, canApprove: false },
+      { me: { id: 1, permissions: 32 }, canApprove: false },
+      { me: { id: 1, permissions: 16384 }, canApprove: false },
+      { me: { id: 1 }, canApprove: false },
+      { me: { id: 1, permissions: '16' }, canApprove: false },
+      { me: { id: 1, permissions: null }, canApprove: false },
+    ];
+    for (const { me, canApprove } of cases) {
+      const seen: string[] = [];
+      await withFetch(
+        router(seen, { '/api/v1/auth/me': async () => Response.json(me) }),
+        async () => {
+          const result = await getSeerrRequests({
+            url: 'http://seerr.test',
+            apiKey: 'test-key',
+            allowApprove: true,
+          });
+          expect('requests' in result).toBe(true);
+          if (!('requests' in result)) return;
+          expect(result.canApprove).toBe(canApprove);
+          expect(result.requests).toHaveLength(4);
+          expect(seen.some((u) => u.includes('/api/v1/auth/me'))).toBe(true);
+          // The API key must never carry an impersonation header.
+          expect(seen.join(' ')).not.toContain('x-api-user');
+        },
+      );
+    }
+  });
+
+  test('auth/me failure only hides approve, the list still renders', async () => {
+    for (const handler of [
+      async () => new Response('forbidden', { status: 403 }),
+      async () => {
+        throw new Error('connect ECONNREFUSED');
+      },
+    ]) {
+      const seen: string[] = [];
+      await withFetch(router(seen, { '/api/v1/auth/me': handler }), async () => {
+        const result = await getSeerrRequests({
+          url: 'http://seerr.test',
+          apiKey: 'test-key',
+          allowApprove: true,
+        });
+        expect('requests' in result).toBe(true);
+        if (!('requests' in result)) return;
+        expect(result.canApprove).toBe(false);
+        expect(result.requests).toHaveLength(4);
+      });
+    }
+  });
+
+  test('allowApprove off never calls auth/me', async () => {
+    for (const allowApprove of [false, undefined, 'true' as unknown as boolean]) {
+      const seen: string[] = [];
+      await withFetch(router(seen), async () => {
+        const result = await getSeerrRequests({
+          url: 'http://seerr.test',
+          apiKey: 'test-key',
+          allowApprove,
+        });
+        expect('canApprove' in result && result.canApprove).toBe(false);
+        expect(seen.some((u) => u.includes('/api/v1/auth/me'))).toBe(false);
+      });
+    }
+  });
+
+  test('deep links build from the validated base for movie/tv, null for unknown, path prefixes kept', async () => {
+    const seen: string[] = [];
+    await withFetch(router(seen), async () => {
+      const result = await getSeerrRequests({
+        url: 'http://192.168.1.20:5055/seerr/',
+        apiKey: 'test-key',
+      });
+      expect('requests' in result).toBe(true);
+      if (!('requests' in result)) return;
+      expect(result.requests[0].linkUrl).toBe(
+        'http://192.168.1.20:5055/seerr/movie/693134?manage=1',
+      );
+      expect(result.requests[1].linkUrl).toBe('http://192.168.1.20:5055/seerr/tv/1396?manage=1');
+      expect(result.requests[3].linkUrl).toBeNull();
+      // No credentials ever ride along in a link.
+      expect(JSON.stringify(result.requests)).not.toContain('test-key');
+    });
+  });
+});
+
+describe('Seerr approve action', () => {
+  const enabled = { url: 'http://seerr.test:5055', apiKey: 'test-key', allowApprove: true };
+
+  test('POSTs approve with X-Api-Key when enabled, for string and numeric ids', async () => {
+    for (const id of ['101', 102]) {
+      const seen: Array<{ url: string; method: string; key: string | null }> = [];
+      await withFetch(
+        async (input, init) => {
+          seen.push({
+            url: String(input),
+            method: init?.method ?? 'GET',
+            key: new Headers(init?.headers).get('X-Api-Key'),
+          });
+          return Response.json({ id: Number(id), status: 2 });
+        },
+        async () => {
+          expect(await seerrAction(enabled, id)).toEqual({ ok: true });
+        },
+      );
+      expect(seen).toEqual([
+        {
+          url: `http://seerr.test:5055/api/v1/request/${id}/approve`,
+          method: 'POST',
+          key: 'test-key',
+        },
+      ]);
+    }
+  });
+
+  test('refuses without fetching when quick approve is disabled', async () => {
+    let calls = 0;
+    await withFetch(
+      async () => {
+        calls++;
+        return Response.json({});
+      },
+      async () => {
+        for (const allowApprove of [false, undefined, 'true' as unknown as boolean]) {
+          const result = await seerrAction(
+            { url: 'http://seerr.test', apiKey: 'test-key', allowApprove },
+            '101',
+          );
+          expect('error' in result).toBe(true);
+        }
+      },
+    );
+    expect(calls).toBe(0);
+  });
+
+  test('refuses invalid request ids without fetching', async () => {
+    let calls = 0;
+    await withFetch(
+      async () => {
+        calls++;
+        return Response.json({});
+      },
+      async () => {
+        for (const id of [0, -1, 1.5, '0', '-3', '1.5', 'abc', '', null, undefined, {}, []]) {
+          const result = await seerrAction(enabled, id);
+          expect('error' in result).toBe(true);
+        }
+      },
+    );
+    expect(calls).toBe(0);
+  });
+
+  test('non-ok upstream and thrown fetch stay soft errors carrying the status', async () => {
+    await withFetch(
+      async () => new Response('forbidden', { status: 403 }),
+      async () => {
+        expect(await seerrAction(enabled, '101')).toEqual({
+          error: 'Seerr approve failed: 403',
+        });
+      },
+    );
+    await withFetch(
+      async () => {
+        throw new Error('connect ECONNREFUSED');
+      },
+      async () => {
+        const result = await seerrAction(enabled, '101');
+        expect('error' in result).toBe(true);
+        if ('error' in result) expect(result.error).toContain('connect ECONNREFUSED');
+      },
+    );
+  });
+
+  test('non-string url/apiKey config degrades to not-configured, never throws', async () => {
+    let calls = 0;
+    await withFetch(
+      async () => {
+        calls++;
+        return Response.json({});
+      },
+      async () => {
+        expect(
+          await seerrAction(
+            { url: 12345 as unknown as string, apiKey: 'test-key', allowApprove: true },
+            '101',
+          ),
+        ).toEqual({ error: 'SEERR_URL not configured' });
+        expect(
+          await seerrAction(
+            { url: 'http://seerr.test', apiKey: 12345 as unknown as string, allowApprove: true },
+            '101',
+          ),
+        ).toEqual({ error: 'SEERR_API_KEY not configured' });
+        expect(
+          await seerrAction(
+            { url: 'https://user:pass@seerr.test', apiKey: 'test-key', allowApprove: true },
+            '101',
+          ),
+        ).toEqual({ error: 'SEERR_URL is invalid' });
+      },
+    );
+    expect(calls).toBe(0);
   });
 });

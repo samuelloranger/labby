@@ -59,7 +59,7 @@ export type FieldDef = {
   key: string;
   label: string;
   secret?: boolean;
-  kind?: 'text' | 'number' | 'list' | 'select';
+  kind?: 'text' | 'number' | 'list' | 'select' | 'boolean';
   options?: string[];
 };
 

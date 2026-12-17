@@ -5,7 +5,14 @@ export type SeerrConfig = {
   url?: string;
   apiKey?: string;
   max?: number | string;
+  allowApprove?: boolean;
 };
+
+// Upstream Permission bits (server/lib/permissions.ts, v3.4.1): ADMIN=2
+// bypasses every check in hasPermission(), MANAGE_REQUESTS=16 gates the
+// POST /api/v1/request/:requestId/approve route.
+const PERMISSION_ADMIN = 2;
+const PERMISSION_MANAGE_REQUESTS = 16;
 
 // Seerr (v3.4.1, server/constants/media.ts) numbers MediaRequestStatus as
 // PENDING=1, APPROVED=2, DECLINED=3, FAILED=4, COMPLETED=5. Anything else
@@ -105,24 +112,60 @@ function pageInfoResults(body: Record<string, unknown>): number | null {
   return count(pageInfo?.results) ?? count(pageInfo?.totalResults);
 }
 
+// Shared config resolution for the read flow and the approve action.
+// Config records are arbitrary JSON (z.record(z.unknown())), so a non-string
+// url/apiKey must degrade to "not configured", never throw here outside
+// soft() and 500 the route.
+function resolveConfig(config: SeerrConfig): { base: string; key: string } | { error: string } {
+  const rawBase = normalizeBase(config.url);
+  if (!rawBase) return { error: 'SEERR_URL not configured' };
+  const key = (typeof config.apiKey === 'string' ? config.apiKey.trim() : '') || null;
+  if (!key) return { error: 'SEERR_API_KEY not configured' };
+  const base = validatedBase(rawBase);
+  if (!base) return { error: 'SEERR_URL is invalid' };
+  return { base, key };
+}
+
+// Seerr has no standalone per-request page; its own request-card title links
+// to /movie/{tmdbId} or /tv/{tmdbId}, and the detail pages open the manage
+// slide-over (that title's requests, approve/decline) when ?manage=1 is
+// present. Build that link from the validated base only — never from raw
+// upstream text — and only for a real movie/tv with a usable TMDB id.
+function requestLink(
+  base: string,
+  type: SeerrRequest['mediaType'],
+  tmdbId: number | null,
+): string | null {
+  if (type !== 'movie' && type !== 'tv') return null;
+  if (tmdbId === null || !Number.isInteger(tmdbId) || tmdbId <= 0) return null;
+  return `${base}/${type}/${tmdbId}?manage=1`;
+}
+
+// Positive-integer request ids only, whether the widget sends the id as a
+// string (payload ids are strings) or a number. Anything else is refused
+// before it can reach the upstream URL path.
+function approveId(value: unknown): number | null {
+  const n =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d+$/.test(value.trim())
+        ? Number(value.trim())
+        : NaN;
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 type MediaDetail = { title: string | null; posterUrl: string | null };
 
 export async function getSeerrRequests(
   config: SeerrConfig,
 ): Promise<SeerrPayload | { error: string }> {
-  const rawBase = normalizeBase(config.url);
-  if (!rawBase) return { error: 'SEERR_URL not configured' };
-  // Config records are arbitrary JSON (z.record(z.unknown())), so a
-  // non-string apiKey must degrade to "not configured", never throw here
-  // outside soft() and 500 the data route.
-  const key = (typeof config.apiKey === 'string' ? config.apiKey.trim() : '') || null;
-  if (!key) return { error: 'SEERR_API_KEY not configured' };
-  const base = validatedBase(rawBase);
-  if (!base) return { error: 'SEERR_URL is invalid' };
+  const resolved = resolveConfig(config);
+  if ('error' in resolved) return resolved;
+  const { base, key } = resolved;
 
   async function fetchJson(path: string): Promise<unknown> {
     const res = await fetch(`${base}${path}`, {
-      headers: { 'X-Api-Key': key as string, Accept: 'application/json' },
+      headers: { 'X-Api-Key': key, Accept: 'application/json' },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`Seerr error: ${res.status}`);
@@ -169,9 +212,14 @@ export async function getSeerrRequests(
 
   return soft('Seerr', async () => {
     const take = resolveMax(config.max);
-    const [recentSettled, pendingSettled] = await Promise.allSettled([
+    // Quick-approve is a two-layer gate: the admin must opt this instance in
+    // (allowApprove) AND the API key's account must actually hold the
+    // permission. With the setting off, auth/me is not called at all.
+    const allowApprove = config.allowApprove === true;
+    const [recentSettled, pendingSettled, meSettled] = await Promise.allSettled([
       fetchJson(`/api/v1/request?take=${take}&skip=0&sort=added&sortDirection=desc`),
       fetchJson('/api/v1/request?filter=pending&take=1&skip=0'),
+      allowApprove ? fetchJson('/api/v1/auth/me') : Promise.resolve(null),
     ]);
 
     if (recentSettled.status === 'rejected') throw recentSettled.reason;
@@ -184,6 +232,20 @@ export async function getSeerrRequests(
       pendingSettled.status === 'fulfilled'
         ? pageInfoResults(record(pendingSettled.value) ?? {})
         : null;
+
+    // Fail closed: a failed auth/me, or a missing/non-numeric permissions
+    // field, only ever hides the button — the list still renders. Upstream
+    // hasPermission() lets ADMIN bypass, so bit 2 alone is enough, as is
+    // MANAGE_REQUESTS (the bit the approve route itself requires).
+    let canApprove = false;
+    if (allowApprove && meSettled.status === 'fulfilled') {
+      const permissions = record(meSettled.value)?.permissions;
+      if (typeof permissions === 'number' && Number.isFinite(permissions)) {
+        canApprove =
+          (permissions & PERMISSION_ADMIN) !== 0 ||
+          (permissions & PERMISSION_MANAGE_REQUESTS) !== 0;
+      }
+    }
 
     const entries = Array.isArray(recentBody.results) ? recentBody.results : [];
     const mapped = await Promise.all(
@@ -210,11 +272,45 @@ export async function getSeerrRequests(
           requestedBy: requestedByOf(raw),
           requestedAt: str(raw.createdAt),
           posterUrl: inlinePoster ?? detail?.posterUrl ?? null,
+          linkUrl: requestLink(base, type, tmdbId),
         };
       }),
     );
     const requests = mapped.filter((r): r is SeerrRequest => r !== null);
 
-    return { pending, total: pageInfoResults(recentBody), requests };
+    return { pending, total: pageInfoResults(recentBody), requests, canApprove };
   });
+}
+
+// POST /api/v1/request/{requestId}/approve (upstream routes/request.ts:
+// isAuthenticated(Permission.MANAGE_REQUESTS); an X-Api-Key authenticates as
+// the original administrator, id 1, in middleware/auth.ts). Refuses unless
+// the instance opted in — the setting check is re-enforced here, not just
+// hidden in the UI, so a stale widget cannot approve on a disabled instance.
+export async function seerrAction(
+  config: SeerrConfig,
+  id: unknown,
+): Promise<{ ok: true } | { error: string }> {
+  if (config.allowApprove !== true) {
+    return { error: 'Seerr quick approve is disabled' };
+  }
+  const requestId = approveId(id);
+  if (requestId === null) return { error: 'Seerr approve: invalid request id' };
+  const resolved = resolveConfig(config);
+  if ('error' in resolved) return resolved;
+  const { base, key } = resolved;
+
+  try {
+    const res = await fetch(`${base}/api/v1/request/${requestId}/approve`, {
+      method: 'POST',
+      headers: { 'X-Api-Key': key, Accept: 'application/json' },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!res.ok) return { error: `Seerr approve failed: ${res.status}` };
+    return { ok: true };
+  } catch (err) {
+    return {
+      error: err instanceof Error ? `Seerr approve failed: ${err.message}` : 'Seerr approve failed',
+    };
+  }
 }

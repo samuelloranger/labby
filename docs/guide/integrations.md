@@ -105,7 +105,7 @@ Each enabled integration renders as a dashboard widget. You can add multiple int
 | [Beszel](https://beszel.dev/) | `beszel` | URL, username, password, token |
 | [Radarr](https://radarr.video/) | `radarr` | URL, API key |
 | [Sonarr](https://sonarr.tv/) | `sonarr` | URL, API key |
-| [Seerr](https://github.com/seerr-team/seerr) | `seerr` | URL, API key |
+| [Seerr](https://github.com/seerr-team/seerr) | `seerr` | URL, API key, optional quick-approve opt-in |
 | [Rawkoon](https://github.com/samuelloranger/rawkoon) | `rawkoon` | URL, API key |
 | [C411](https://c411.org/) | `c411` | API token with `profile:read` scope |
 | [OpenWeather](https://openweathermap.org/) | `weather` | OpenWeather API key, city or latitude/longitude, units |
@@ -151,7 +151,9 @@ C411’s `/api/auth/me` checks browser sessions and does not accept API keys. La
 
 ### Seerr
 
-Add **Seerr** from Manage Services and enter the instance URL (e.g. `http://seerr.example.com:5055`) and its API key — Labby sends it as the `X-Api-Key` header and never exposes it to the browser. The card is read-only: it shows the pending-request count, the total request count, and a short list of recent requests with poster, title, media type (Movie/TV), who requested it, and its status (Pending/Approved/Declined/Failed/Completed). Approving or declining requests stays in Seerr. It refreshes every minute by default; set **Max items** to control how many recent requests are fetched and shown. A single title whose details fail to load shows as “Unknown movie”/“Unknown series” instead of failing the card.
+Add **Seerr** from Manage Services and enter the instance URL (e.g. `http://seerr.example.com:5055`) and its API key — Labby sends it as the `X-Api-Key` header and never exposes it to the browser. The card shows the pending-request count, the total request count, and a short list of recent requests with poster, title, media type (Movie/TV), who requested it, and its status (Pending/Approved/Declined/Failed/Completed). Clicking a title opens that title in Seerr with its request-management panel (`?manage=1`) in a new tab. It refreshes every minute by default; set **Max items** to control how many recent requests are fetched and shown. A single title whose details fail to load shows as “Unknown movie”/“Unknown series” instead of failing the card.
+
+Quick approve is opt-in. Leave **Allow quick approve** off (the default) and the card stays read-only: Labby never calls Seerr's approve endpoint. Turning it on only shows an **Approve** button on pending requests when the API key's own account also passes Seerr's permission check (`GET /api/v1/auth/me` — Admin or Manage Requests); if that check fails or cannot be read, the button stays hidden. Approving from Labby posts to Seerr server-side with the same API key, and the card refreshes right after. Declining and every other request-management action still happen in Seerr.
 
 ### SiteWatcher
 

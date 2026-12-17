@@ -33,6 +33,7 @@ const TYPES_WITH_ACTIONS: IntegrationType[] = [
   'sabnzbd',
   'adguard',
   'speedtest',
+  'seerr',
 ];
 
 const TYPES_WITHOUT_ACTIONS: IntegrationType[] = ALL_TYPES.filter(
@@ -114,6 +115,13 @@ describe('INTEGRATIONS registry', () => {
     expect(typeof actions).toBe('object');
     expect(actions).not.toBeNull();
     expect(typeof actions!.run).toBe('function');
+  });
+
+  it('seerr has action: approve and an allowApprove boolean field', () => {
+    const actions = INTEGRATIONS.seerr.actions;
+    expect(typeof actions?.approve).toBe('function');
+    const field = INTEGRATIONS.seerr.fields.find((f) => f.key === 'allowApprove');
+    expect(field?.kind).toBe('boolean');
   });
 
   it('types without actions have no actions property', () => {

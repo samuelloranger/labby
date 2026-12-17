@@ -15,7 +15,7 @@ import { getQBittorrentTorrents, type QbitConfig, qbittorrentAction } from './qb
 import { getRawkoonSummary, type RawkoonConfig } from './rawkoon';
 import { getRedditPosts, type RedditConfig } from './reddit';
 import { getSabnzbdQueue, type SabnzbdConfig, sabnzbdAction } from './sabnzbd';
-import { getSeerrRequests, type SeerrConfig } from './seerr';
+import { getSeerrRequests, type SeerrConfig, seerrAction } from './seerr';
 import { getSiteWatcherStatus, type SiteWatcherConfig } from './sitewatcher';
 import { getSpeedtestSummary, type SpeedtestConfig, triggerSpeedtestRun } from './speedtest';
 import {
@@ -52,7 +52,7 @@ export type FieldDef = {
   key: string;
   label: string;
   secret?: boolean;
-  kind?: 'text' | 'number' | 'list' | 'select';
+  kind?: 'text' | 'number' | 'list' | 'select' | 'boolean';
   options?: string[];
 };
 
@@ -259,8 +259,12 @@ export const INTEGRATIONS: Record<IntegrationType, IntegrationDef> = {
       { key: 'url', label: 'URL' },
       { key: 'apiKey', label: 'API Key', secret: true },
       MAX_FIELD,
+      { key: 'allowApprove', label: 'Allow quick approve', kind: 'boolean' },
     ],
     fetch: (c) => getSeerrRequests(c as SeerrConfig),
+    actions: {
+      approve: (c, id) => seerrAction(c as SeerrConfig, id),
+    },
   },
   rawkoon: {
     label: 'Rawkoon',
