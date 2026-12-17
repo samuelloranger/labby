@@ -97,7 +97,8 @@
   .c411 { font-variant-numeric: tabular-nums; }
   .c411 h2, .c411 h3, .c411 p, .c411 dl, .c411 dd { margin: 0; }
   .widget-head { justify-content: space-between; }
-  .widget-head h2 { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 16px; font-weight: 650; letter-spacing: -0.025em; }
+  .widget-head h2 { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 16px; font-weight: 650; letter-spacing: -0.025em; min-width: 0; }
+  .widget-head h2 span { min-width: 0; overflow-wrap: anywhere; }
   .service-logo { display: block; width: 80px; height: 32px; object-fit: contain; }
   .widget-head a { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; color: var(--ink-dim); }
   .widget-head a:hover { color: var(--ink); }

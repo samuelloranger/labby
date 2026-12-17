@@ -216,7 +216,7 @@
             <span class="drag-handle" aria-hidden="true" title="Drag to reorder">⠿</span>
             <span class="svc-mark"><Icon icon={TYPE_ICONS[row.type] ?? 'lucide:box'} fallback="box" size={20} /></span>
             <div class="svc-title">
-              <h3>{row.name}</h3>
+              <h3 title={row.name}>{row.name}</h3>
               <span class="svc-status" class:on={row.enabled}>
                 {types.find((t) => t.type === row.type)?.label ?? row.type}{row.enabled ? '' : ' · disabled'}
               </span>
@@ -316,6 +316,9 @@
   }
 
   .svc-card {
+    /* Grid items default to min-width:auto, so a long unbroken name would
+       blow the track out instead of letting the title wrap inside it. */
+    min-width: 0;
     background: var(--glass);
     -webkit-backdrop-filter: var(--blur);
     backdrop-filter: var(--blur);
@@ -360,6 +363,14 @@
     font-size: 1rem;
     font-weight: 700;
     letter-spacing: -0.01em;
+    /* Wrap inside the card, capped at three lines with an ellipsis (the full
+       name is in the title tooltip) instead of spilling across the page. */
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
   .svc-status {
     font-size: 0.72rem;
@@ -372,7 +383,13 @@
 
   .row-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
+    flex: none;
+    /* Two buttons per row: four in a row left the title a ~47px column where
+       even ordinary names overflowed and long ones spilled across the page. */
+    width: 74px;
+    justify-content: flex-end;
   }
   .btn-icon {
     width: 34px;
@@ -420,6 +437,9 @@
     .btn-icon {
       width: 40px;
       height: 40px;
+    }
+    .row-actions {
+      width: 86px;
     }
   }
 

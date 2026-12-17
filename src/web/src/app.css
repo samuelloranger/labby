@@ -912,6 +912,11 @@ header.top {
   font-weight: 700;
   font-size: 1rem;
   letter-spacing: -0.01em;
+  /* Same long-name problem .row .name solves by ellipsizing: a shrinkable
+     flex item whose text can break anywhere, instead of pushing the card
+     past its column. */
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .chead .ti .ibox {
@@ -926,6 +931,8 @@ header.top {
 }
 
 .chead .meta {
+  /* Short status text keeps its width; the title is the shrinkable item. */
+  flex: none;
   margin-left: auto;
   font-size: 0.78rem;
   color: var(--ink-dim);
@@ -2060,11 +2067,19 @@ a.name {
   display: flex;
   align-items: baseline;
   gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .modal-head .mm {
+  /* Short status text and the close button keep their width; the title
+     (a shrinkable flex item) absorbs a long name instead. */
+  flex: none;
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--ink-dim);
+}
+.modal-head .iconbtn {
+  flex: none;
 }
 .modal-body {
   padding: 6px 20px 18px;
@@ -2129,6 +2144,7 @@ a.name {
   width: 100%;
 }
 .weather-place {
+  flex: none;
   font-size: 0.72rem;
   font-weight: 600;
   color: var(--ink-dim);
