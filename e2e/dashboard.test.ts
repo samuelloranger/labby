@@ -604,9 +604,24 @@ e2e('a very long unbroken integration name wraps inside its card, widget and set
       await page.setViewportSize({ width, height: 844 });
       await torrentCard.click();
       await modal.waitFor({ state: 'visible' });
-      expect(await modal.getByRole('button', { name: 'Close' }).isVisible()).toBe(true);
+      const close = modal.getByRole('button', { name: 'Close' });
+      expect(await close.isVisible()).toBe(true);
+      // The panel is overflow:hidden at a viewport-capped width, so page
+      // scrollWidth cannot see a title spilling inside it (it clips at
+      // x<0 instead): assert panel/title/meta/close geometry directly.
+      const outOfViewport = await page.evaluate(() => {
+        const bad = (sel: string) => {
+          const el = document.querySelector(sel);
+          if (!el) return `${sel} missing`;
+          const r = el.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth ? null : `${sel} at ${r.left}..${r.right}`;
+        };
+        return ['.modal-panel', '.modal-head .mt', '.modal-head .mm', '.modal-head .iconbtn']
+          .map(bad).filter(Boolean);
+      });
+      expect(outOfViewport).toEqual([]);
       expect(await noHScroll()).toBe(true);
-      await modal.getByRole('button', { name: 'Close' }).click();
+      await close.click();
       await modal.waitFor({ state: 'hidden' });
     }
     await page.setViewportSize({ width: 390, height: 844 });
