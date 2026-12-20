@@ -11,6 +11,10 @@
   let loading = $state(true);
   let saving = $state(false);
   let error = $state<string | null>(null);
+  // Save failures belong to the open form dialog, not the page behind it:
+  // the modal backdrop would dim and inert a page-level alert.
+  type SaveError = { message: string; field?: string };
+  let saveError = $state<SaveError | null>(null);
 
   let editing = $state<IntegrationRow | null>(null);
   let formOpen = $state(false);
@@ -49,6 +53,7 @@
     formType = type;
     formOpen = true;
     error = null;
+    saveError = null;
   }
 
   function openEdit(row: IntegrationRow) {
@@ -56,11 +61,13 @@
     formType = row.type;
     formOpen = true;
     error = null;
+    saveError = null;
   }
 
   function closeForm() {
     formOpen = false;
     editing = null;
+    saveError = null;
   }
 
   async function load() {
@@ -95,7 +102,7 @@
 
   async function saveForm(payload: SavePayload) {
     saving = true;
-    error = null;
+    saveError = null;
     try {
       const res = editing
         ? await fetch(`/api/integrations/${editing.id}`, {
@@ -109,13 +116,19 @@
             body: JSON.stringify(payload),
           });
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? 'Failed to save integration');
+        const data = (await res.json().catch(() => ({}))) as { error?: string; field?: string };
+        // Keep the dialog open with the user's input and show the failure
+        // inside it; a page-level alert would sit behind the modal backdrop.
+        saveError = {
+          message: data.error ?? 'Failed to save integration',
+          ...(data.field ? { field: data.field } : {}),
+        };
+        return;
       }
       closeForm();
       await load();
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Unknown error';
+    } catch {
+      saveError = { message: 'Failed to save integration — the server could not be reached' };
     } finally {
       saving = false;
     }
@@ -263,7 +276,7 @@
 </div>
 
 {#if formOpen && selectedMeta}
-  <IntegrationForm meta={selectedMeta} row={editing} {saving} onsubmit={saveForm} oncancel={closeForm} />
+  <IntegrationForm meta={selectedMeta} row={editing} {saving} {saveError} onsubmit={saveForm} oncancel={closeForm} />
 {/if}
 
 <style>

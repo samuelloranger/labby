@@ -12,16 +12,24 @@
     refreshSeconds: number | null;
   };
 
+  // The Refresh input advertises min=5; enforce it here because Save is a
+  // click handler, not a form submit, so browser validation never runs.
+  const MIN_REFRESH_SECONDS = 5;
+
+  type SaveError = { message: string; field?: string };
+
   let {
     meta,
     row,
     saving,
+    saveError = null,
     onsubmit,
     oncancel,
   }: {
     meta: IntegrationTypeMeta;
     row: IntegrationRow | null;
     saving: boolean;
+    saveError?: SaveError | null;
     onsubmit: (payload: SavePayload) => void;
     oncancel: () => void;
   } = $props();
@@ -57,10 +65,47 @@
   // Initialized once from props; the parent remounts this component per open (keyed {#if}).
   let formName = $state(row?.name ?? '');
   let formEnabled = $state(row?.enabled ?? true);
-  let formRefresh = $state<number | ''>(row ? (row.refreshSeconds ?? '') : meta.defaultRefreshSeconds);
+  // Svelte's number binding yields null for an empty input; empty means "use the type default".
+  let formRefresh = $state<number | '' | null>(row ? (row.refreshSeconds ?? '') : meta.defaultRefreshSeconds);
   let formConfig = $state<Record<string, unknown>>(row ? { ...row.config } : defaultConfig(meta.fields));
   let revealed = $state<Record<string, boolean>>({});
   let tagDraft = $state<Record<string, string>>({});
+
+  // --- save errors, shown inside the dialog ---
+  // Local validation errors keyed by field ('name', 'refreshSeconds', or a
+  // config key). Server errors arrive via saveError; editing the named field
+  // dismisses its server error so a fixed field doesn't keep reading as wrong.
+  let localErrors = $state<Record<string, string>>({});
+  let editedSinceError = $state<Record<string, boolean>>({});
+  let errorBannerEl = $state<HTMLElement | undefined>();
+  let nameInputEl = $state<HTMLInputElement | undefined>();
+  let refreshInputEl = $state<HTMLInputElement | undefined>();
+
+  $effect(() => {
+    editedSinceError = {};
+    if (saveError) errorBannerEl?.focus();
+  });
+
+  function fieldError(key: string): string | undefined {
+    if (localErrors[key]) return localErrors[key];
+    if (saveError?.field === key && !editedSinceError[key]) return saveError.message;
+    return undefined;
+  }
+
+  // The banner carries server failures; a field error the user has already
+  // started fixing no longer needs the banner repeating it.
+  const bannerMessage = $derived(
+    saveError && !(saveError.field && editedSinceError[saveError.field]) ? saveError.message : null,
+  );
+
+  function markEdited(key: string) {
+    editedSinceError = { ...editedSinceError, [key]: true };
+    if (localErrors[key]) {
+      const next = { ...localErrors };
+      delete next[key];
+      localErrors = next;
+    }
+  }
 
   type SiteForm = { title?: string; checkUrl?: string; url?: string; icon?: string; okCodes?: number[] };
 
@@ -204,16 +249,31 @@
     let parsed: unknown = value;
     if (kind === 'number') parsed = value === '' ? undefined : Number(value);
     formConfig = { ...formConfig, [key]: parsed };
+    markEdited(key);
   }
 
   function submit() {
-    if (!formName.trim()) return;
+    const errors: Record<string, string> = {};
+    if (!formName.trim()) errors.name = 'Name is required';
+    const refresh = formRefresh === '' || formRefresh === null ? null : Number(formRefresh);
+    if (refresh !== null && (!Number.isInteger(refresh) || refresh < MIN_REFRESH_SECONDS)) {
+      errors.refreshSeconds = `Refresh must be at least ${MIN_REFRESH_SECONDS} seconds`;
+    }
+    localErrors = errors;
+    if (errors.name) {
+      nameInputEl?.focus();
+      return;
+    }
+    if (errors.refreshSeconds) {
+      refreshInputEl?.focus();
+      return;
+    }
     onsubmit({
       name: formName.trim(),
       type: meta.type,
       config: cleanConfig(),
       enabled: formEnabled,
-      refreshSeconds: formRefresh === '' ? null : Number(formRefresh),
+      refreshSeconds: refresh,
     });
   }
 </script>
@@ -233,7 +293,20 @@
   <div class="svc-fields">
     <div class="field">
       <label for="int-name">Name</label>
-      <input id="int-name" type="text" bind:value={formName} placeholder={`My ${meta.label}`} required />
+      <input
+        id="int-name"
+        type="text"
+        bind:value={formName}
+        bind:this={nameInputEl}
+        oninput={() => markEdited('name')}
+        placeholder={`My ${meta.label}`}
+        required
+        aria-invalid={fieldError('name') ? true : undefined}
+        aria-describedby={fieldError('name') ? 'err-name' : undefined}
+      />
+      {#if fieldError('name')}
+        <p class="field-error" id="err-name">{fieldError('name')}</p>
+      {/if}
     </div>
 
     <div class="field row-field">
@@ -243,7 +316,20 @@
       </label>
       <div class="refresh-field">
         <label for="int-refresh">Refresh (seconds)</label>
-        <input id="int-refresh" type="number" min="5" bind:value={formRefresh} placeholder={String(meta.defaultRefreshSeconds)} />
+        <input
+          id="int-refresh"
+          type="number"
+          min={MIN_REFRESH_SECONDS}
+          bind:value={formRefresh}
+          bind:this={refreshInputEl}
+          oninput={() => markEdited('refreshSeconds')}
+          placeholder={String(meta.defaultRefreshSeconds)}
+          aria-invalid={fieldError('refreshSeconds') ? true : undefined}
+          aria-describedby={fieldError('refreshSeconds') ? 'err-refreshSeconds' : undefined}
+        />
+        {#if fieldError('refreshSeconds')}
+          <p class="field-error" id="err-refreshSeconds" role="alert">{fieldError('refreshSeconds')}</p>
+        {/if}
       </div>
     </div>
 
@@ -397,6 +483,8 @@
               autocomplete="off"
               value={String(formConfig[field.key] ?? '')}
               oninput={(e) => setField(field.key, e.currentTarget.value, field.kind)}
+              aria-invalid={fieldError(field.key) ? true : undefined}
+              aria-describedby={fieldError(field.key) ? `err-${field.key}` : undefined}
             />
             <button
               type="button"
@@ -413,11 +501,20 @@
             id={`f-${field.key}`}
             value={formConfig[field.key] != null ? String(formConfig[field.key]) : ''}
             oninput={(e) => setField(field.key, e.currentTarget.value, field.kind)}
+            aria-invalid={fieldError(field.key) ? true : undefined}
+            aria-describedby={fieldError(field.key) ? `err-${field.key}` : undefined}
           />
+        {/if}
+        {#if fieldError(field.key)}
+          <p class="field-error" id={`err-${field.key}`}>{fieldError(field.key)}</p>
         {/if}
       </div>
     {/each}
   </div>
+
+  {#if bannerMessage}
+    <p class="state-msg error form-error" role="alert" tabindex="-1" bind:this={errorBannerEl}>{bannerMessage}</p>
+  {/if}
 
   <div class="settings-footer">
     <button class="btn-cancel" onclick={requestClose}>Cancel</button>
@@ -473,6 +570,22 @@
   }
   .field label {
     font-size: 0.84rem;
+    font-weight: 600;
+  }
+  .field-error {
+    color: var(--down);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+  input[aria-invalid="true"] {
+    border-color: var(--down);
+  }
+  .form-error {
+    flex: 0 0 auto;
+    margin: 0 20px 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--down);
+    border-radius: var(--radius-sm);
     font-weight: 600;
   }
   .row-field {
