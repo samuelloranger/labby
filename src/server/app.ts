@@ -113,32 +113,46 @@ app.get('/api/integrations/types', (c) => c.json(integrationTypes()));
 app.get('/api/integrations', (c) => c.json(listIntegrations().map(publicIntegration)));
 
 app.post('/api/integrations', async (c) => {
-  const { body: b, error } = await parseIntegrationBody(c);
-  if (!b) return c.json({ error }, 400);
-  const row = createIntegration({
-    name: b.name,
-    type: b.type,
-    config: b.config ?? {},
-    enabled: b.enabled ?? true,
-    refreshSeconds: b.refreshSeconds ?? null,
-  });
+  const { body: b, error, field } = await parseIntegrationBody(c);
+  if (!b) return c.json({ error, ...(field ? { field } : {}) }, 400);
+  if (nameTaken(b.name)) return duplicateNameResponse(c);
+  let row: IntegrationRow;
+  try {
+    row = createIntegration({
+      name: b.name,
+      type: b.type,
+      config: b.config ?? {},
+      enabled: b.enabled ?? true,
+      refreshSeconds: b.refreshSeconds ?? null,
+    });
+  } catch (e) {
+    if (isDuplicateNameError(e)) return duplicateNameResponse(c);
+    throw e;
+  }
   startScheduler();
   return c.json(publicIntegration(row));
 });
 
 app.put('/api/integrations/:id', async (c) => {
-  const { body: b, error } = await parseIntegrationBody(c);
-  if (!b) return c.json({ error }, 400);
+  const { body: b, error, field } = await parseIntegrationBody(c);
+  if (!b) return c.json({ error, ...(field ? { field } : {}) }, 400);
   const id = Number(c.req.param('id'));
   const existing = getIntegration(id);
   if (!existing) return c.json({ error: 'Not found' }, 404);
-  const row = updateIntegration(id, {
-    name: b.name,
-    type: b.type,
-    config: preserveSecrets(existing, b.type, b.config ?? {}),
-    enabled: b.enabled ?? true,
-    refreshSeconds: b.refreshSeconds ?? null,
-  });
+  if (nameTaken(b.name, id)) return duplicateNameResponse(c);
+  let row: IntegrationRow | null;
+  try {
+    row = updateIntegration(id, {
+      name: b.name,
+      type: b.type,
+      config: preserveSecrets(existing, b.type, b.config ?? {}),
+      enabled: b.enabled ?? true,
+      refreshSeconds: b.refreshSeconds ?? null,
+    });
+  } catch (e) {
+    if (isDuplicateNameError(e)) return duplicateNameResponse(c);
+    throw e;
+  }
   startScheduler();
   return c.json(publicIntegration(row as IntegrationRow));
 });
@@ -401,10 +415,13 @@ app.post('/api/backup', async (c) => {
 const INTEGRATION_TYPES = Object.keys(INTEGRATIONS) as [IntegrationType, ...IntegrationType[]];
 
 // refreshSeconds feeds setInterval: 0, negatives and non-integers would spin the scheduler.
-const RefreshSecondsSchema = z.number().int().min(1);
+const RefreshSecondsSchema = z
+  .number()
+  .int({ error: 'Refresh must be a whole number of seconds' })
+  .min(1, { error: 'Refresh must be at least 1 second' });
 
 const IntegrationBodySchema = z.object({
-  name: z.string().min(1),
+  name: z.string().min(1, { error: 'Name is required' }),
   type: z.enum(INTEGRATION_TYPES),
   config: z.record(z.string(), z.unknown()).optional(),
   enabled: z.boolean().optional(),
@@ -413,9 +430,32 @@ const IntegrationBodySchema = z.object({
 
 async function parseIntegrationBody(c: Context) {
   const parsed = IntegrationBodySchema.safeParse(await c.req.json().catch(() => null));
-  return parsed.success
-    ? { body: parsed.data }
-    : { body: undefined, error: parsed.error.issues[0]?.message ?? 'Invalid integration payload' };
+  if (parsed.success) return { body: parsed.data };
+  const issue = parsed.error.issues[0];
+  // Name the offending field so the form can pin the error on it instead of
+  // showing a bare message: top-level keys as-is, config keys unwrapped.
+  const [head, tail] = issue?.path ?? [];
+  const field =
+    head === 'config' && typeof tail === 'string'
+      ? tail
+      : typeof head === 'string'
+        ? head
+        : undefined;
+  return { body: undefined, error: issue?.message ?? 'Invalid integration payload', field };
+}
+
+// integrations.name is UNIQUE; surface a clash as a clean 409 on the name
+// field rather than letting the SQLite constraint bubble up as a 500.
+function nameTaken(name: string, excludeId?: number): boolean {
+  return listIntegrations().some((r) => r.name === name && r.id !== excludeId);
+}
+
+function isDuplicateNameError(e: unknown): boolean {
+  return e instanceof Error && e.message.includes('UNIQUE constraint failed: integrations.name');
+}
+
+function duplicateNameResponse(c: Context) {
+  return c.json({ error: 'An integration with this name already exists', field: 'name' }, 409);
 }
 
 const RestoreSchema = z.object({

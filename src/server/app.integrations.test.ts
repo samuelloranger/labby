@@ -199,6 +199,56 @@ test('POST /api/integrations without type returns 400', async () => {
   expect(body).toHaveProperty('error');
 });
 
+test('validation failures name the offending field', async () => {
+  const noName = await post('/api/integrations', { type: 'radarr', config: {}, enabled: true });
+  expect(noName.status).toBe(400);
+  expect(((await noName.json()) as any).field).toBe('name');
+
+  const badRefresh = await post('/api/integrations', {
+    name: TEST_NAME,
+    type: 'radarr',
+    config: {},
+    enabled: true,
+    refreshSeconds: 0,
+  });
+  expect(badRefresh.status).toBe(400);
+  const body = (await badRefresh.json()) as any;
+  expect(body.field).toBe('refreshSeconds');
+  expect(body.error).toContain('Refresh');
+});
+
+test('duplicate integration name returns 409 on the name field, not a 500', async () => {
+  cleanup();
+  const base = { name: TEST_NAME, type: 'radarr', config: {}, enabled: true };
+  const created = await post('/api/integrations', base);
+  expect(created.status).toBe(200);
+  const { id } = (await created.json()) as any;
+  let otherId: number | undefined;
+  try {
+    const dup = await post('/api/integrations', base);
+    expect(dup.status).toBe(409);
+    const dupBody = (await dup.json()) as any;
+    expect(dupBody.field).toBe('name');
+    expect(dupBody.error).toContain('already exists');
+    expect(listIntegrations().filter((r) => r.name === TEST_NAME)).toHaveLength(1);
+
+    // Renaming another row onto the taken name conflicts the same way…
+    const other = await post('/api/integrations', { ...base, name: `${TEST_NAME}_other` });
+    expect(other.status).toBe(200);
+    otherId = ((await other.json()) as any).id;
+    const rename = await post(`/api/integrations/${otherId}`, base, 'PUT');
+    expect(rename.status).toBe(409);
+    expect(((await rename.json()) as any).field).toBe('name');
+
+    // …while keeping a row's own name on update is fine.
+    const keep = await post(`/api/integrations/${id}`, { ...base, refreshSeconds: 45 }, 'PUT');
+    expect(keep.status).toBe(200);
+  } finally {
+    if (otherId !== undefined) deleteIntegration(otherId);
+    deleteIntegration(id);
+  }
+});
+
 test('PUT updates name; DELETE removes it from list', async () => {
   cleanup();
   let id: number | undefined;
