@@ -34,7 +34,7 @@ describe('Arr client', () => {
           {
             id: 10,
             title: 'Movie',
-            inCinemas: '2026-07-01',
+            inCinemas: '2026-07-01T00:00:00Z',
             status: 'announced',
             images: [{ coverType: 'poster', remoteUrl: 'https://img/poster.jpg' }],
           },
@@ -52,6 +52,8 @@ describe('Arr client', () => {
       expect(result.queue).toBe(3);
       expect(result.missing).toBe(1);
       expect(result.upcoming[0].title).toBe('Movie');
+      // The date alone: as an instant it would show a day early west of UTC.
+      expect(result.upcoming[0].date).toBe('2026-07-01');
       expect(result.upcoming[0].posterUrl).toBe('https://img/poster.jpg');
     }
   });

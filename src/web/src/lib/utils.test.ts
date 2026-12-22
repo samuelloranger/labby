@@ -91,8 +91,8 @@ test('formatReleaseDate keeps a bare date on its own day in every timezone', () 
       new Date(2026, 11, 21).toLocaleDateString([], { month: 'short', day: 'numeric' }),
     );
   } finally {
-    if (originalTz === undefined) delete process.env.TZ;
-    else process.env.TZ = originalTz;
+    // Bun runs tests in UTC with TZ unset; deleting it would switch to the host zone.
+    process.env.TZ = originalTz ?? 'Etc/UTC';
   }
   expect(formatReleaseDate(null)).toBe('TBD');
   expect(formatReleaseDate('soon')).toBe('TBD');

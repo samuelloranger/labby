@@ -36,7 +36,7 @@ export async function getRawkoonSummary(
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!res.ok) return { error: `Rawkoon error: ${res.status}` };
-    const parsed = SummarySchema.safeParse(await res.json().catch(() => null));
+    const parsed = SummarySchema.safeParse(await res.json());
     if (!parsed.success) return { error: 'Rawkoon returned an invalid response' };
     return parsed.data;
   });
