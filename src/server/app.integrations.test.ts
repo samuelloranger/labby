@@ -401,7 +401,7 @@ test('integration create/update/restore reject bad refreshSeconds, types and mal
   expect((await post('/api/integrations', '{not json')).status).toBe(400);
   expect(listIntegrations().filter((r) => r.name === TEST_NAME)).toHaveLength(0);
 
-  const ok = await post('/api/integrations', { ...base, refreshSeconds: 30 });
+  const ok = await post('/api/integrations', { ...base, refreshSeconds: 2_147_483 }); // the maximum
   expect(ok.status).toBe(200);
   const { id } = (await ok.json()) as any;
   try {
