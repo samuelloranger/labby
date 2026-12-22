@@ -1,8 +1,14 @@
 import { expect, test } from 'bun:test';
-import { createIntegration, deleteIntegration, listIntegrations } from '../db';
+import {
+  createIntegration,
+  deleteIntegration,
+  listIntegrations,
+  replaceAllIntegrations,
+  updateIntegration,
+} from '../db';
 import { INTEGRATIONS } from '../integrations/registry';
 import { hub } from './hub';
-import { refreshIntegration } from './scheduler';
+import { refreshIntegration, startScheduler } from './scheduler';
 
 test('refreshIntegration does not publish when integration is disabled', async () => {
   for (const row of listIntegrations().filter((r) => r.name === '__test_radarr_disabled__')) {
@@ -52,54 +58,120 @@ test('refreshIntegration publishes integration result under int:<id>', async () 
   }
 });
 
-test('refreshIntegration skips a second run while the first fetch is in flight', async () => {
-  // Clean up any leftover test row
-  for (const row of listIntegrations().filter((r) => r.name === '__test_radarr_overlap__')) {
-    deleteIntegration(row.id);
-  }
+// Stand-in for the radarr fetch where every call parks until released by hand
+// (deterministic: no timers, no network).
+function parkRadarrFetch() {
+  const originalFetch = INTEGRATIONS.radarr.fetch;
+  const calls: { config: Record<string, unknown>; release: (value: unknown) => void }[] = [];
+  INTEGRATIONS.radarr.fetch = (config) =>
+    new Promise<unknown>((release) => {
+      calls.push({ config, release });
+    });
+  return {
+    calls,
+    restore: () => {
+      INTEGRATIONS.radarr.fetch = originalFetch;
+    },
+  };
+}
 
+async function waitFor(condition: () => boolean): Promise<void> {
+  for (let i = 0; i < 100 && !condition(); i++) await Bun.sleep(1);
+  expect(condition()).toBe(true);
+}
+
+test('a refresh during a run drops the outdated result and fetches once more', async () => {
   const row = createIntegration({
-    name: '__test_radarr_overlap__',
+    name: '__test_radarr_rerun__',
     type: 'radarr',
     config: {},
     enabled: true,
     refreshSeconds: null,
   });
-
-  // Controllable stand-in for the real fetch: the first call parks on a deferred
-  // we resolve by hand (deterministic — no timers, no network). Later calls resolve.
-  const originalFetch = INTEGRATIONS.radarr.fetch;
-  let calls = 0;
-  let releaseFirst!: (value: unknown) => void;
-  const firstFetch = new Promise<unknown>((resolve) => {
-    releaseFirst = resolve;
-  });
-  INTEGRATIONS.radarr.fetch = () => {
-    calls += 1;
-    return calls === 1 ? firstFetch : Promise.resolve({ pass: calls });
-  };
+  const { calls, restore } = parkRadarrFetch();
+  const snapshot = () => hub.getSnapshot().get(`int:${row.id}`) as unknown;
 
   try {
     const first = refreshIntegration(row.id);
-    expect(calls).toBe(1);
-
-    // Fires while the first run is still in flight — must be skipped, not stacked.
+    // Two actions land while the first fetch is in flight: never stacked, and
+    // both are served by a single extra run.
     const second = refreshIntegration(row.id);
-    expect(calls).toBe(1);
+    const third = refreshIntegration(row.id);
+    expect(calls.length).toBe(1);
 
-    // Let the in-flight run finish: it publishes, and both triggers settle.
-    // (Stand-in data is outside the ChannelPayload union — bridge it like scheduler.ts does.)
-    releaseFirst({ items: [] });
-    await Promise.all([first, second]);
-    expect(hub.getSnapshot().get(`int:${row.id}`) as unknown).toEqual({ items: [] });
+    calls[0].release({ state: 'before action' });
+    await waitFor(() => calls.length === 2);
+    expect(snapshot()).toBeUndefined();
 
-    // Guard released: a third trigger invokes fetch again.
-    await refreshIntegration(row.id);
-    expect(calls).toBe(2);
-    expect(hub.getSnapshot().get(`int:${row.id}`) as unknown).toEqual({ pass: 2 });
+    calls[1].release({ state: 'after action' });
+    await Promise.all([first, second, third]);
+    expect(snapshot()).toEqual({ state: 'after action' });
+    expect(calls.length).toBe(2);
   } finally {
-    INTEGRATIONS.radarr.fetch = originalFetch;
+    restore();
     deleteIntegration(row.id);
+  }
+});
+
+test('a config change during a run is fetched with the new config', async () => {
+  const input = {
+    name: '__test_radarr_reconfig__',
+    type: 'radarr',
+    config: { url: 'http://old' },
+    enabled: true,
+    refreshSeconds: null,
+  };
+  const others = listIntegrations();
+  replaceAllIntegrations([]); // startScheduler polls every row; keep only ours
+  const row = createIntegration(input);
+  const { calls, restore } = parkRadarrFetch();
+
+  try {
+    const first = refreshIntegration(row.id);
+    updateIntegration(row.id, { ...input, config: { url: 'http://new' } });
+    startScheduler();
+
+    calls[0].release({ from: 'old' });
+    await waitFor(() => calls.length === 2);
+    expect(calls[1].config).toEqual({ url: 'http://new' });
+    calls[1].release({ from: 'new' });
+    await first;
+    expect(hub.getSnapshot().get(`int:${row.id}`) as unknown).toEqual({ from: 'new' });
+  } finally {
+    restore();
+    replaceAllIntegrations([]);
+    startScheduler(); // no rows left: clears the timers
+    replaceAllIntegrations(others);
+  }
+});
+
+test('interval ticks are skipped while a fetch is in flight', async () => {
+  const others = listIntegrations();
+  replaceAllIntegrations([]);
+  const row = createIntegration({
+    name: '__test_radarr_tick__',
+    type: 'radarr',
+    config: {},
+    enabled: true,
+    refreshSeconds: 0.01,
+  });
+  const { calls, restore } = parkRadarrFetch();
+
+  try {
+    startScheduler();
+    await Bun.sleep(60); // several 10 ms ticks pass
+    expect(calls.length).toBe(1);
+
+    // The skipped ticks did not mark the result outdated: it is published.
+    calls[0].release({ items: [] });
+    await waitFor(() => hub.getSnapshot().has(`int:${row.id}`));
+    await waitFor(() => calls.length === 2); // guard released, ticking again
+  } finally {
+    restore();
+    replaceAllIntegrations([]);
+    startScheduler();
+    for (const call of calls) call.release({ items: [] });
+    replaceAllIntegrations(others);
   }
 });
 
