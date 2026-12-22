@@ -129,7 +129,7 @@ test('POST /api/restore round-trips a valid backup', async () => {
   }
 });
 
-test('POST /api/restore turns an old backup refreshSeconds below 1 into the default', async () => {
+test('POST /api/restore turns an old backup refreshSeconds out of range into the default', async () => {
   const original = {
     version: 1,
     dashboard: JSON.parse(await (await app.request('/api/config')).text()),
@@ -139,6 +139,14 @@ test('POST /api/restore turns an old backup refreshSeconds below 1 into the defa
     ...original,
     integrations: [
       { id: 1, name: 'old', type: 'radarr', config: {}, enabled: false, refreshSeconds: 0 },
+      {
+        id: 2,
+        name: 'long',
+        type: 'radarr',
+        config: {},
+        enabled: false,
+        refreshSeconds: 3_000_000,
+      },
     ],
   };
   try {
@@ -148,7 +156,7 @@ test('POST /api/restore turns an old backup refreshSeconds below 1 into the defa
       body: JSON.stringify(old),
     });
     expect(res.status).toBe(200);
-    expect(listIntegrations().find((r) => r.name === 'old')?.refreshSeconds).toBeNull();
+    expect(listIntegrations().map((r) => r.refreshSeconds)).toEqual([null, null]);
   } finally {
     await app.request('/api/restore', {
       method: 'POST',
