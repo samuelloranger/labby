@@ -357,9 +357,3 @@ export type ChannelPayload =
   | SpeedtestPayload
   | SiteWatcherPayload
   | SeerrPayload;
-
-export type ApiError = { error: string };
-
-export function isApiError(value: unknown): value is ApiError {
-  return typeof value === 'object' && value !== null && 'error' in value;
-}
