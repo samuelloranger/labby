@@ -2,6 +2,11 @@ import { getIntegration, listIntegrations } from '../db';
 import { INTEGRATIONS, type IntegrationType } from '../integrations/registry';
 import { hub } from './hub';
 
+// setInterval takes a signed 32-bit delay in ms; a longer one overflows and
+// fires every millisecond instead.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+export const MAX_REFRESH_SECONDS = Math.floor(MAX_TIMER_MS / 1000);
+
 const timers = new Map<number, ReturnType<typeof setInterval>>();
 
 // Single-flight guard: integration id -> the run currently in flight. A fetch
@@ -78,7 +83,7 @@ export function startScheduler(): void {
     const logFailure = (err: unknown) => console.error(`[scheduler] int:${row.id} failed:`, err);
     void runFresh(row.id).catch(logFailure);
     const tick = () => void runIntegration(row.id).catch(logFailure);
-    timers.set(row.id, setInterval(tick, seconds * 1000));
+    timers.set(row.id, setInterval(tick, Math.min(seconds * 1000, MAX_TIMER_MS)));
   }
 }
 
