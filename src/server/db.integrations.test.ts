@@ -226,3 +226,24 @@ test('encryptExistingIntegrationSecrets leaves rows with invalid JSON untouched'
     deleteIntegration(id);
   }
 });
+
+test('migration v7 renames reelward rows to rawkoon and encrypts their secrets', () => {
+  const id = insertLegacyRow('__enc_test__ reelward', 'reelward', {
+    url: 'http://media',
+    apiKey: 'legacy-media-key',
+  });
+  try {
+    db.query('DELETE FROM _migrations WHERE version = 7').run();
+    runMigrations();
+
+    expect(getIntegration(id)?.type).toBe('rawkoon');
+    expect(rawConfig(id)).toContain('enc:v1:');
+    expect(rawConfig(id)).not.toContain('legacy-media-key');
+    expect(getIntegration(id)?.config).toEqual({
+      url: 'http://media',
+      apiKey: 'legacy-media-key',
+    });
+  } finally {
+    deleteIntegration(id);
+  }
+});

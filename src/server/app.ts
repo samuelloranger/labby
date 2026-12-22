@@ -469,7 +469,8 @@ const RestoreSchema = z.object({
       name: z.string(),
       // Reject unknown types so a corrupt/hand-edited backup can't write rows
       // the scheduler and UI will silently drop.
-      type: z.enum(INTEGRATION_TYPES),
+      // Backups taken before the reelward -> rawkoon rename carry the old name.
+      type: z.preprocess((v) => (v === 'reelward' ? 'rawkoon' : v), z.enum(INTEGRATION_TYPES)),
       config: z.record(z.string(), z.unknown()),
       enabled: z.boolean(),
       // Older versions stored any integer: restore a value below 1 as the type default.

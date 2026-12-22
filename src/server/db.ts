@@ -147,6 +147,17 @@ const migrations: Migration[] = [
       encryptExistingIntegrationSecrets(db);
     },
   },
+  {
+    version: 7,
+    name: 'rename_reelward_to_rawkoon',
+    // The integration type was renamed without migrating stored rows. Under the
+    // unknown old type they were never polled, and v6 could not tell which of
+    // their fields are secret, so encrypt them once the type is known again.
+    run: () => {
+      db.query("UPDATE integrations SET type = 'rawkoon' WHERE type = 'reelward'").run();
+      encryptExistingIntegrationSecrets(db);
+    },
+  },
 ];
 
 export function runMigrations() {
