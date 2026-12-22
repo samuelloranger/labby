@@ -393,7 +393,7 @@ test('action route rejects non-array args', async () => {
 test('integration create/update/restore reject bad refreshSeconds, types and malformed JSON', async () => {
   cleanup();
   const base = { name: TEST_NAME, type: 'radarr', config: {}, enabled: true };
-  for (const refreshSeconds of [0, -5, 1.5, '5', true]) {
+  for (const refreshSeconds of [0, -5, 1.5, 2_147_484, '5', true]) {
     expect((await post('/api/integrations', { ...base, refreshSeconds })).status).toBe(400);
   }
   expect((await post('/api/integrations', { ...base, type: 'nope' })).status).toBe(400);
@@ -401,7 +401,7 @@ test('integration create/update/restore reject bad refreshSeconds, types and mal
   expect((await post('/api/integrations', '{not json')).status).toBe(400);
   expect(listIntegrations().filter((r) => r.name === TEST_NAME)).toHaveLength(0);
 
-  const ok = await post('/api/integrations', { ...base, refreshSeconds: 30 });
+  const ok = await post('/api/integrations', { ...base, refreshSeconds: 2_147_483 }); // the maximum
   expect(ok.status).toBe(200);
   const { id } = (await ok.json()) as any;
   try {

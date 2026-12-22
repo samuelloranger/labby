@@ -41,7 +41,7 @@ import { getPlexImage, type PlexConfig } from './integrations/plex';
 import { INTEGRATIONS, type IntegrationType, integrationTypes } from './integrations/registry';
 import { readShell, renderShell } from './shell';
 import { hub } from './sse/hub';
-import { refreshIntegration, startScheduler } from './sse/scheduler';
+import { MAX_REFRESH_SECONDS, refreshIntegration, startScheduler } from './sse/scheduler';
 
 const app = new Hono();
 app.use(compress());
@@ -414,11 +414,13 @@ app.post('/api/backup', async (c) => {
 
 const INTEGRATION_TYPES = Object.keys(INTEGRATIONS) as [IntegrationType, ...IntegrationType[]];
 
-// refreshSeconds feeds setInterval: 0, negatives and non-integers would spin the scheduler.
+// refreshSeconds feeds setInterval: 0, negatives, non-integers and values past
+// the timer limit would spin the scheduler.
 const RefreshSecondsSchema = z
   .number()
   .int({ error: 'Refresh must be a whole number of seconds' })
-  .min(1, { error: 'Refresh must be at least 1 second' });
+  .min(1, { error: 'Refresh must be at least 1 second' })
+  .max(MAX_REFRESH_SECONDS, { error: `Refresh must be at most ${MAX_REFRESH_SECONDS} seconds` });
 
 const IntegrationBodySchema = z.object({
   name: z.string().min(1, { error: 'Name is required' }),
@@ -472,12 +474,12 @@ const RestoreSchema = z.object({
       type: z.enum(INTEGRATION_TYPES),
       config: z.record(z.string(), z.unknown()),
       enabled: z.boolean(),
-      // Older versions stored any integer: restore a value below 1 as the type default.
+      // Older versions stored any integer: restore an unusable value as the type default.
       refreshSeconds: z
         .number()
         .int()
         .nullable()
-        .transform((v) => (v !== null && v < 1 ? null : v)),
+        .transform((v) => (v !== null && (v < 1 || v > MAX_REFRESH_SECONDS) ? null : v)),
       position: z.number().int().optional(),
     }),
   ),
