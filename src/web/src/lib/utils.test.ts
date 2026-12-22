@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { formatEta, prepareDownloads, resolveIconSrc } from './utils';
+import { formatEta, formatReleaseDate, prepareDownloads, resolveIconSrc } from './utils';
 
 describe('resolveIconSrc', () => {
   test('di: resolves local-first with a CDN fallback', () => {
@@ -74,4 +74,26 @@ describe('prepareDownloads', () => {
     expect(seeding).toBe(2);
     expect(downloading).toBe(1);
   });
+});
+
+test('formatReleaseDate keeps a bare date on its own day in every timezone', () => {
+  const originalTz = process.env.TZ;
+  try {
+    for (const tz of ['America/Toronto', 'UTC', 'Pacific/Auckland']) {
+      process.env.TZ = tz;
+      const local = (day: number) =>
+        new Date(2026, 11, day).toLocaleDateString([], { month: 'short', day: 'numeric' });
+      expect(formatReleaseDate('2026-12-22')).toBe(local(22));
+    }
+    // A full timestamp is an instant: 02:00Z is still the 21st in Toronto.
+    process.env.TZ = 'America/Toronto';
+    expect(formatReleaseDate('2026-12-22T02:00:00Z')).toBe(
+      new Date(2026, 11, 21).toLocaleDateString([], { month: 'short', day: 'numeric' }),
+    );
+  } finally {
+    // Bun runs tests in UTC with TZ unset; deleting it would switch to the host zone.
+    process.env.TZ = originalTz ?? 'Etc/UTC';
+  }
+  expect(formatReleaseDate(null)).toBe('TBD');
+  expect(formatReleaseDate('soon')).toBe('TBD');
 });

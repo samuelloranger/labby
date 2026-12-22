@@ -29,10 +29,13 @@ function mapCalendar(kind: ArrKind, item: Record<string, unknown>): ArrItem {
     kind === 'radarr'
       ? String(movie?.title ?? 'Unknown movie')
       : `${String(series?.title ?? 'Unknown series')} ${item.seasonNumber != null ? `S${String(item.seasonNumber).padStart(2, '0')}` : ''}${item.episodeNumber != null ? `E${String(item.episodeNumber).padStart(2, '0')}` : ''}`.trim();
+  // Radarr sends a calendar date as UTC midnight; keep the date alone so it does
+  // not shift with the viewer's timezone. Sonarr's airDateUtc is a real instant.
+  const inCinemas = typeof item.inCinemas === 'string' ? item.inCinemas.slice(0, 10) : undefined;
   return {
     id: String(item.id ?? `${kind}:${title}`),
     title,
-    date: String(item.inCinemas ?? item.airDateUtc ?? item.airDate ?? '') || null,
+    date: String(inCinemas ?? item.airDateUtc ?? item.airDate ?? '') || null,
     status: String(item.status ?? item.monitored ?? ''),
     posterUrl: imageUrl(kind === 'radarr' ? item : (series ?? {})),
   };

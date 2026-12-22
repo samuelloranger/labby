@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import { getStore, type RawkoonData, type WidgetState } from '$lib/stores';
+  import { formatReleaseDate } from '$lib/utils';
 
   let { title, integrationId, max = 5 }: { title: string; integrationId: number; max?: number } = $props();
 
@@ -23,7 +24,7 @@
     <p class="state-msg error" role="alert"><span class="dot down" aria-hidden="true"></span>{state.error}</p>
   {:else if state.data}
     <div class="gauges">
-      <div class="gauge"><div class="v accent">{upcoming.length}</div><div class="k">Upcoming</div></div>
+      <div class="gauge"><div class="v accent">{state.data.upcoming.length}</div><div class="k">Upcoming</div></div>
       <div class="gauge"><div class="v">{state.data.rss.releasesGrabbed ?? '—'}</div><div class="k">RSS grabs</div></div>
     </div>
 
@@ -34,7 +35,7 @@
           <div class="mini-row">
             <span class="dot live"></span>
             <span>{item.title}</span>
-            <b>{item.date ? new Date(item.date).toLocaleDateString([], { month: 'short', day: 'numeric' }) : 'TBD'}</b>
+            <b>{formatReleaseDate(item.date)}</b>
           </div>
         {/each}
       </div>

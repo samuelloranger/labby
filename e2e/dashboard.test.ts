@@ -214,6 +214,38 @@ e2e('Jellyfin card shows recently added media and scrolls the poster strip', asy
   await page.close();
 });
 
+e2e('Rawkoon card counts every upcoming release and shows each on its own day', async () => {
+  // West of UTC on purpose: a bare date must not slip to the day before.
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 800 },
+    locale: 'en-US',
+    timezoneId: 'America/Toronto',
+  });
+  await page.route('**/api/integrations', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([
+        { id: 99, name: 'Rawkoon', type: 'rawkoon', config: { max: 2 }, enabled: true, refreshSeconds: 60, position: 0 },
+      ]),
+    }),
+  );
+  await page.route('**/api/integrations/99/data', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        upcoming: [22, 23, 24].map((d) => ({ id: `movie:${d}`, title: `Movie ${d}`, date: `2026-12-${d}` })),
+        rss: { status: 'ok', releasesFound: 100, releasesGrabbed: 0, nextRunAt: null },
+      }),
+    }),
+  );
+  await page.goto(BASE, { waitUntil: 'load' });
+  const card = page.locator('.card', { hasText: 'RSS grabs' }).first();
+  await card.locator('.mini-row').first().waitFor({ state: 'visible', timeout: 10_000 });
+  expect(await card.locator('.mini-row b').allTextContents()).toEqual(['Dec 22', 'Dec 23']);
+  expect(await card.locator('.gauge .v').first().textContent()).toBe('3');
+  await page.close();
+});
+
 e2e('Seerr card shows pending/total, clamps max=0 to one row, and falls back when a poster fails', async () => {
   // Pin locale/timezone: the meta line's local date must not roll with the
   // runner's TZ (e.g. Pacific/Kiritimati pushes Dec 15 10:20Z to Dec 16).
