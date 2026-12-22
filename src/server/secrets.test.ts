@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
 import { randomBytes } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import {
   decryptConfig,
   decryptWithKey,
@@ -87,4 +90,52 @@ test('config helpers honor LABBY_MASTER_KEY set before first use', () => {
   resetMasterKeyForTests();
   const out = encryptConfig('radarr', { apiKey: 'env-key-test' });
   expect(decryptWithKey(Buffer.from(TEST_KEY_HEX, 'hex'), String(out.apiKey))).toBe('env-key-test');
+});
+
+// The startup check runs while db.ts loads and can exit the process, so each
+// case is a real startup in a child process against its own config directory.
+function startWith(dir: string, script: string, masterKey?: string) {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    LABBY_DB_PATH: path.join(dir, 'labby.db'),
+    LABBY_MASTER_KEY: masterKey,
+  };
+  if (!masterKey) delete env.LABBY_MASTER_KEY;
+  const run = Bun.spawnSync(
+    [process.execPath, '-e', `const db = await import('./src/server/db.ts'); ${script}`],
+    { env, stdout: 'pipe', stderr: 'pipe' },
+  );
+  return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
+}
+
+const CREATE = `db.createIntegration({ name: 'Films', type: 'radarr',
+  config: { apiKey: 'the-secret' }, enabled: true, refreshSeconds: null });`;
+const READ = `console.log('KEY=' + db.listIntegrations().find((r) => r.name === 'Films').config.apiKey);`;
+
+test('startup refuses to replace a lost master key, and recovers once it is restored', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'labby-key-'));
+  const keyFile = path.join(dir, 'master.key');
+  try {
+    expect(startWith(dir, CREATE).code).toBe(0);
+    const key = readFileSync(keyFile, 'utf8');
+    rmSync(keyFile);
+
+    const lost = startWith(dir, READ);
+    expect(lost.code).toBe(1);
+    expect(lost.err).toContain('master.key is missing');
+    expect(existsSync(keyFile)).toBe(false); // no replacement key was written
+
+    // A different key starts, but names the integration it cannot read.
+    const wrong = startWith(dir, READ, 'ef'.repeat(32));
+    expect(wrong.code).toBe(0);
+    expect(wrong.err).toContain('cannot decrypt the secrets of: Films');
+
+    writeFileSync(keyFile, key);
+    const restored = startWith(dir, READ);
+    expect(restored.code).toBe(0);
+    expect(restored.out).toContain('KEY=the-secret');
+    expect(restored.err).not.toContain('cannot decrypt');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

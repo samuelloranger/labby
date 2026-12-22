@@ -182,6 +182,61 @@ export function decryptConfig(
   return out ?? config;
 }
 
+// --- Startup check ---
+//
+// Called by db.ts before migrations, which may themselves need the key. A new
+// key generated over existing encrypted values would leave every one of them
+// unreadable without saying so, so a missing key file stops startup instead.
+// A key that is present but wrong is reported and the server keeps running: the
+// stored values stay untouched, ready for the right key.
+
+export function checkStoredSecrets(db: Database): void {
+  const hasTable = db
+    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'integrations'")
+    .get();
+  if (!hasTable) return; // fresh database
+
+  const rows = db.query('SELECT name, config FROM integrations').all() as Array<{
+    name: string;
+    config: string;
+  }>;
+  const encrypted = rows.flatMap(({ name, config }) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(config);
+    } catch {
+      return [];
+    }
+    if (typeof parsed !== 'object' || parsed === null) return [];
+    const values = Object.values(parsed).filter(
+      (v): v is string => typeof v === 'string' && v.startsWith(ENC_PREFIX),
+    );
+    return values.length > 0 ? [{ name, values }] : [];
+  });
+  if (encrypted.length === 0) return;
+
+  if (!process.env.LABBY_MASTER_KEY?.trim() && !existsSync(KEY_PATH)) {
+    fail(
+      `The database holds encrypted integration secrets, but ${KEY_PATH} is missing and ` +
+        'LABBY_MASTER_KEY is not set. Restore the key from your backup. If it is lost for good, set ' +
+        'LABBY_MASTER_KEY to a new key (openssl rand -hex 32) and re-enter your credentials in ' +
+        'Manage Services.',
+    );
+  }
+
+  const key = getMasterKey();
+  if (!key) return;
+  const unreadable = encrypted.filter(({ values }) =>
+    values.some((v) => decryptWithKey(key, v) === v),
+  );
+  if (unreadable.length > 0) {
+    console.error(
+      `The master key cannot decrypt the secrets of: ${unreadable.map((r) => r.name).join(', ')}. ` +
+        'Restore the original key, or re-enter these credentials in Manage Services.',
+    );
+  }
+}
+
 // --- Migration step ---
 //
 // Applied by db.ts as migration v6: rewrites every stored integration secret

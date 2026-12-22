@@ -1,6 +1,11 @@
 import { Database } from 'bun:sqlite';
 import path from 'node:path';
-import { decryptConfig, encryptConfig, encryptExistingIntegrationSecrets } from './secrets';
+import {
+  checkStoredSecrets,
+  decryptConfig,
+  encryptConfig,
+  encryptExistingIntegrationSecrets,
+} from './secrets';
 
 export const DB_PATH = process.env.LABBY_DB_PATH ?? path.join(process.cwd(), 'config', 'labby.db');
 
@@ -177,6 +182,9 @@ export function runMigrations() {
 
   transaction();
 }
+
+// Before migrations: they can generate a master key, which would hide a lost one.
+checkStoredSecrets(db);
 
 // Run migrations immediately on module load to ensure schema is ready
 runMigrations();
