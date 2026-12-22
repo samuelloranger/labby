@@ -157,3 +157,28 @@ test('POST /api/restore turns an old backup refreshSeconds below 1 into the defa
     });
   }
 });
+
+test('POST /api/restore accepts a backup holding the old reelward type', async () => {
+  const original = {
+    version: 1,
+    dashboard: JSON.parse(await (await app.request('/api/config')).text()),
+    integrations: listIntegrations(),
+  };
+  const restore = (body: unknown) =>
+    app.request('/api/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const row = { id: 1, name: 'old', config: {}, enabled: false, refreshSeconds: null };
+  try {
+    const res = await restore({ ...original, integrations: [{ ...row, type: 'reelward' }] });
+    expect(res.status).toBe(200);
+    expect(listIntegrations().map((r) => r.type)).toEqual(['rawkoon']);
+    // Any other unknown type is still refused.
+    const bad = await restore({ ...original, integrations: [{ ...row, type: 'nope' }] });
+    expect(bad.status).toBe(400);
+  } finally {
+    await restore(original);
+  }
+});
