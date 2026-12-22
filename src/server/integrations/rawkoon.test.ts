@@ -13,9 +13,19 @@ describe('Rawkoon client', () => {
 
   test('maps summary payload', async () => {
     const config: RawkoonConfig = { url: 'http://rawkoon.test/', apiKey: 'key123' };
-    // getRawkoonSummary passes the upstream JSON through unchanged; the exact
-    // shape doesn't matter here, only that it round-trips.
-    const payload = { pending: 2, watched: 10, total: 12 } as unknown as RawkoonPayload;
+    // Same shape as Rawkoon's buildLabbySummary (apps/api/src/routes/labby/summary.ts).
+    const payload: RawkoonPayload = {
+      upcoming: [
+        {
+          id: 'movie:1',
+          title: 'Movie',
+          date: '2026-12-22',
+          posterUrl: 'https://image.tmdb.org/t/p/w342/a.jpg',
+        },
+        { id: 'tv:2', title: 'Series', date: null },
+      ],
+      rss: { status: 'ok', releasesFound: 100, releasesGrabbed: 0, nextRunAt: null },
+    };
 
     const originalFetch = globalThis.fetch;
     globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -30,6 +40,27 @@ describe('Rawkoon client', () => {
     globalThis.fetch = originalFetch;
 
     expect(result).toEqual(payload);
+  });
+
+  test('reports a response that breaks the contract instead of passing it on', async () => {
+    const rss = { status: 'ok', releasesFound: null, releasesGrabbed: null, nextRunAt: null };
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const body of [
+        {},
+        { upcoming: [] },
+        { rss },
+        { upcoming: [{ id: 1, title: 'Movie', date: null }], rss },
+        { upcoming: [], rss: { ...rss, status: 'success' } },
+      ]) {
+        globalThis.fetch = mock(async () => Response.json(body)) as unknown as typeof fetch;
+        expect(await getRawkoonSummary({ url: 'http://rawkoon.test', apiKey: 'key' })).toEqual({
+          error: 'Rawkoon returned an invalid response',
+        });
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   test('returns error on non-ok response', async () => {

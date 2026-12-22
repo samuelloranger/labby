@@ -191,3 +191,13 @@ export function prepareDownloads<T extends TorrentLike>(
   const visible = sorted.slice(0, cap);
   return { visible, hidden: sorted.length - visible.length, seeding, downloading };
 }
+
+// A bare calendar date ("2026-12-22") is parsed by Date as UTC midnight, which
+// is still the previous day west of Greenwich. Read it as a local date instead;
+// full timestamps keep their exact instant.
+export function formatReleaseDate(value: string | null): string {
+  if (!value) return 'TBD';
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00` : value);
+  if (Number.isNaN(date.getTime())) return 'TBD';
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}

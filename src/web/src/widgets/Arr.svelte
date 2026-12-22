@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import { getStore, type ArrData, type WidgetState } from '$lib/stores';
+  import { formatReleaseDate } from '$lib/utils';
 
   let { title, integrationId, kind, max = 5 }: { title: string; integrationId: number; kind: 'radarr' | 'sonarr'; max?: number } = $props();
 
@@ -38,7 +39,7 @@
           <div class="mini-row">
             <span class="dot live"></span>
             <span>{item.title}</span>
-            <b>{item.date ? new Date(item.date).toLocaleDateString([], { month: 'short', day: 'numeric' }) : 'TBD'}</b>
+            <b>{formatReleaseDate(item.date)}</b>
           </div>
         {/each}
       </div>
