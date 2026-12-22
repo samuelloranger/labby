@@ -21,6 +21,10 @@ const IV_BYTES = 12;
 const DB_PATH = process.env.LABBY_DB_PATH ?? path.join(process.cwd(), 'config', 'labby.db');
 const KEY_PATH = path.join(path.dirname(DB_PATH), 'master.key');
 
+// Older versions also encrypted blank secrets. Their ciphertext part is empty,
+// so they are recognizable, and readable as '', without the key.
+const isEncryptedBlank = (value: string) => /^enc:v1:[^:]*:[^:]*:$/.test(value);
+
 // --- Pure crypto core ---
 
 export function encryptWithKey(key: Buffer, plaintext: string): string {
@@ -152,7 +156,7 @@ export function encryptConfig(
   for (const field of def.fields) {
     if (!field.secret) continue;
     const value = config[field.key];
-    if (typeof value !== 'string' || value.startsWith(ENC_PREFIX)) continue;
+    if (typeof value !== 'string' || !value || value.startsWith(ENC_PREFIX)) continue;
     const key = getMasterKey();
     if (!key) continue; // no usable master key — the value stays plaintext
     if (out === null) out = { ...config };
@@ -172,6 +176,11 @@ export function decryptConfig(
     if (!field.secret) continue;
     const value = config[field.key];
     if (typeof value !== 'string' || !value.startsWith(ENC_PREFIX)) continue;
+    if (isEncryptedBlank(value)) {
+      if (out === null) out = { ...config };
+      out[field.key] = '';
+      continue;
+    }
     const key = getMasterKey();
     if (!key) continue; // no usable master key — the stored value stays as-is
     const plaintext = decryptWithKey(key, value);
@@ -209,7 +218,7 @@ export function checkStoredSecrets(db: Database): void {
     }
     if (typeof parsed !== 'object' || parsed === null) return [];
     const values = Object.values(parsed).filter(
-      (v): v is string => typeof v === 'string' && v.startsWith(ENC_PREFIX),
+      (v): v is string => typeof v === 'string' && v.startsWith(ENC_PREFIX) && !isEncryptedBlank(v),
     );
     return values.length > 0 ? [{ name, values }] : [];
   });

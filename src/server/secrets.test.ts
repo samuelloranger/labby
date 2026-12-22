@@ -139,3 +139,60 @@ test('startup refuses to replace a lost master key, and recovers once it is rest
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('blank secrets are not encrypted, and ones already stored read as blank under any key', () => {
+  expect(encryptConfig('radarr', { apiKey: '' })).toEqual({ apiKey: '' });
+  const stored = encryptWithKey(randomBytes(32), ''); // a key we no longer have
+  expect(decryptConfig('radarr', { apiKey: stored })).toEqual({ apiKey: '' });
+});
+
+test('stored blank secrets alone do not block startup without a key', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'labby-key-'));
+  try {
+    const blank = encryptWithKey(randomBytes(32), '');
+    const seed = `db.db.query("UPDATE integrations SET type = 'radarr', config = ? WHERE id = 1")
+      .run(JSON.stringify({ apiKey: '${blank}' }));`;
+    expect(startWith(dir, seed).code).toBe(0);
+    expect(existsSync(path.join(dir, 'master.key'))).toBe(false);
+    expect(startWith(dir, '').code).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('after a lost key, re-entering a credential leaves no unreadable value behind', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'labby-key-'));
+  try {
+    // Beszel takes a token or a user and password: the unused token is blank,
+    // stored here the way older versions did, encrypted.
+    const oldKey = randomBytes(32);
+    const config = {
+      url: 'http://beszel',
+      user: 'me',
+      pass: encryptWithKey(oldKey, 'old-pass'),
+      token: encryptWithKey(oldKey, ''),
+    };
+    const seed = `db.db.query("UPDATE integrations SET type = 'beszel', config = ? WHERE id = 1")
+      .run(${JSON.stringify(JSON.stringify(config))});`;
+    expect(startWith(dir, seed).code).toBe(0);
+
+    const edit = `const { app } = await import('./src/server/app.ts');
+      const res = await app.request('/api/integrations/1', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Beszel', type: 'beszel', enabled: false,
+          config: { url: 'http://beszel', user: 'me', pass: 'new-pass', token: '' } }),
+      });
+      console.log('RESULT=' + res.status + JSON.stringify(db.getIntegration(1).config));
+      process.exit(0);`;
+    const edited = startWith(dir, edit, 'ef'.repeat(32));
+    expect(edited.out).toContain('RESULT=200');
+    expect(edited.out).toContain('"pass":"new-pass"');
+    expect(edited.out).toContain('"token":""');
+
+    const next = startWith(dir, '', 'ef'.repeat(32));
+    expect(next.err).not.toContain('cannot decrypt');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
