@@ -210,3 +210,32 @@ test('a failing fetch still publishes its error and releases the guard', async (
     deleteIntegration(row.id);
   }
 });
+
+test('a stored interval past the timer limit does not spin the scheduler', async () => {
+  const others = listIntegrations();
+  replaceAllIntegrations([]); // startScheduler polls every row; keep only ours
+  createIntegration({
+    name: '__test_radarr_long_interval__',
+    type: 'radarr',
+    config: {},
+    enabled: true,
+    refreshSeconds: 3_000_000,
+  });
+  const originalFetch = INTEGRATIONS.radarr.fetch;
+  let calls = 0;
+  INTEGRATIONS.radarr.fetch = async () => {
+    calls += 1;
+    return { items: [] };
+  };
+
+  try {
+    startScheduler();
+    await Bun.sleep(50);
+    expect(calls).toBe(1); // the initial run only
+  } finally {
+    INTEGRATIONS.radarr.fetch = originalFetch;
+    replaceAllIntegrations([]);
+    startScheduler(); // no rows left: clears the timer
+    replaceAllIntegrations(others);
+  }
+});
