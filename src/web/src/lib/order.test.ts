@@ -1,11 +1,13 @@
 import { expect, test } from 'bun:test';
 import {
+  edgeScrollSpeed,
   fullOrderForScope,
   insertionIndexWithout,
   moveIdBy,
   moveIdTo,
   type OrderableRow,
   resolveMobileOrder,
+  slotAt,
   visibleInOrder,
   withScopeOrder,
 } from './order';
@@ -89,4 +91,28 @@ test('withScopeOrder leaves rows missing from the order untouched', () => {
   expect(out[0]).toEqual(row(1, 5, 7));
   expect(out[1].position).toBe(0);
   expect(out[1].mobilePosition).toBeNull();
+});
+
+test('slotAt resolves gutters and the space under a short column to the nearest card', () => {
+  const box = (id: number, left: number, top: number, height: number) => ({
+    id,
+    left,
+    top,
+    width: 100,
+    height,
+  });
+  const boxes = [box(1, 0, 0, 100), box(2, 0, 120, 300), box(3, 120, 0, 80)];
+  expect(slotAt(boxes, 50, 50)?.id).toBe(1);
+  expect(slotAt(boxes, 50, 117)?.id).toBe(2);
+  expect(slotAt(boxes, 150, 400)?.id).toBe(3); // below the short column, not the tall neighbour
+  expect(slotAt(boxes, 900, 10)?.id).toBe(3);
+  expect(slotAt([], 0, 0)).toBeNull();
+});
+
+test('edge autoscroll is still in the middle and ramps up towards the edges', () => {
+  expect(edgeScrollSpeed(400, 800)).toBe(0);
+  expect(edgeScrollSpeed(48, 800)).toBe(-9);
+  expect(edgeScrollSpeed(-50, 800)).toBe(-18);
+  expect(edgeScrollSpeed(752, 800)).toBe(9);
+  expect(edgeScrollSpeed(900, 800)).toBe(18);
 });

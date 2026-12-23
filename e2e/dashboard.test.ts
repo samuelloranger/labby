@@ -16,7 +16,7 @@ import { existsSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { type Browser, chromium } from 'playwright';
+import { type Browser, chromium, type Page } from 'playwright';
 import { PALETTES, resolveConcreteTheme } from '../src/web/src/lib/theme';
 
 const EXTERNAL = process.env.LABBY_E2E_URL;
@@ -855,6 +855,224 @@ e2e('Service reordering is keyboard-reachable on a desktop (fine pointer) viewpo
   await page.close();
 }, 30_000);
 
+/** Wait until no card is sliding, so measured positions are final. */
+const slotsAtRest = (page: Page) =>
+  page.waitForFunction(
+    () => !document.getAnimations().some((a) => a.id === 'slot-flip') && !document.querySelector('.drag-ghost'),
+  );
+
+const boardOrder = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>('.grid > .widget-slot')].map((el) => Number(el.dataset.widgetId)),
+  );
+
+/** A board of `count` stubbed monitors (ids from 91) that records every order request. */
+async function arrangeBoard(
+  options: { width: number; height: number; count?: number; touch?: boolean; compact?: boolean },
+  respond: (path: string) => Promise<number> = async () => 200,
+) {
+  const context = await browser.newContext({
+    viewport: { width: options.width, height: options.height },
+    hasTouch: options.touch ?? false,
+  });
+  const page = await context.newPage();
+  const rows = Array.from({ length: options.count ?? 3 }, (_, i) => ({
+    id: 91 + i,
+    name: `Card ${91 + i}`,
+    type: 'monitor',
+    config: {},
+    enabled: true,
+    refreshSeconds: 30,
+    position: i,
+    mobilePosition: null,
+  }));
+  const posts: Array<{ path: string; ids: number[] }> = [];
+  await page.route(/\/api\/integrations\/(reorder|mobile-reorder|mobile-reset)$/, async (route) => {
+    const path = route.request().url().split('/').at(-1) as string;
+    posts.push({ path, ids: (route.request().postDataJSON() as { ids: number[] }).ids });
+    const status = await respond(path);
+    await route.fulfill({ status, contentType: 'application/json', body: '{}' });
+  });
+  await page.route('**/api/integrations', (route) =>
+    route.fulfill({ contentType: 'application/json', body: JSON.stringify(rows) }),
+  );
+  await page.route(/\/api\/integrations\/9\d\/data$/, (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        sites: [{ title: 'Site', checkUrl: 'http://127.0.0.1:1', status: 'down', latencyMs: null }],
+        summary: { up: 0, warn: 0, down: 1 },
+      }),
+    }),
+  );
+  if (options.compact) await page.addInitScript(() => localStorage.setItem('labby-density', 'compact'));
+  await page.goto(BASE, { waitUntil: 'load' });
+  // Loaded content, not skeletons: tests below compare card sizes.
+  await page.waitForFunction(
+    (n) => document.querySelectorAll('.widget-slot .row').length === n,
+    rows.length,
+  );
+  return { page, posts, close: () => context.close() };
+}
+
+const startArranging = async (page: Page) => {
+  await page.getByRole('button', { name: 'Arrange widgets' }).click();
+  await page.locator('.arrange-bar').waitFor({ state: 'visible' });
+  await slotsAtRest(page);
+};
+
+const until = async (condition: () => boolean | Promise<boolean>) => {
+  for (let i = 0; i < 80 && !(await condition()); i++) await Bun.sleep(50);
+};
+
+e2e('arrange: quick moves on a slow connection all land, and focus stays on the pressed button', async () => {
+  const { page, posts, close } = await arrangeBoard({ width: 1280, height: 900, count: 5 }, async () => {
+    await Bun.sleep(300);
+    return 200;
+  });
+  try {
+    await startArranging(page);
+    const down = page.getByRole('button', { name: 'Move Card 91 down' });
+    await down.focus();
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Enter');
+    expect(await boardOrder(page)).toEqual([92, 93, 94, 91, 95]);
+    expect(await down.evaluate((el) => el === document.activeElement)).toBe(true);
+    await until(() => posts.at(-1)?.ids.join() === '92,93,94,91,95');
+    expect(posts.at(-1)?.ids).toEqual([92, 93, 94, 91, 95]);
+  } finally {
+    await close();
+  }
+}, 30_000);
+
+e2e('arrange: a save that fails after Done puts the board back and says so', async () => {
+  const { page, close } = await arrangeBoard({ width: 1280, height: 900 }, async () => {
+    await Bun.sleep(300);
+    return 500;
+  });
+  try {
+    await startArranging(page);
+    await page.getByRole('button', { name: 'Move Card 91 down' }).click();
+    expect(await boardOrder(page)).toEqual([92, 91, 93]);
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await page.locator('.arrange-error').waitFor({ state: 'visible' });
+    expect(await boardOrder(page)).toEqual([91, 92, 93]);
+  } finally {
+    await close();
+  }
+}, 30_000);
+
+e2e('arrange: Undo and Cancel on a phone return it to following the desktop order', async () => {
+  const { page, posts, close } = await arrangeBoard({ width: 390, height: 844, compact: true });
+  try {
+    // The arrange button must not push the phone header onto another row.
+    expect((await page.locator('header.top').boundingBox())!.height).toBeLessThan(64);
+    await startArranging(page);
+    for (const exit of ['Undo', 'Cancel']) {
+      await page.getByRole('button', { name: 'Move Card 91 down' }).click();
+      await until(() => posts.at(-1)?.path === 'mobile-reorder');
+      await page.getByRole('button', { name: exit, exact: true }).click();
+      await until(() => posts.at(-1)?.path === 'mobile-reset');
+      expect(posts.at(-1)?.path).toBe('mobile-reset');
+      expect(await boardOrder(page)).toEqual([91, 92, 93]);
+    }
+  } finally {
+    await close();
+  }
+}, 30_000);
+
+e2e('arrange: a picked-up card keeps focus and stays in view, and tabbing away puts it back', async () => {
+  const { page, posts, close } = await arrangeBoard({ width: 390, height: 600, count: 9 });
+  try {
+    await startArranging(page);
+    const grip = page.locator('[data-arrange-handle="91"]');
+    await grip.focus();
+    await page.keyboard.press('Space');
+    for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowDown');
+    expect(await grip.evaluate((el) => el === document.activeElement)).toBe(true);
+    const inView = () =>
+      grip.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const header = document.querySelector('header.top') as HTMLElement;
+        return r.top >= header.getBoundingClientRect().bottom && r.bottom <= window.innerHeight;
+      });
+    await until(inView);
+    expect(await inView()).toBe(true);
+    for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowUp');
+    await until(inView);
+    expect(await inView()).toBe(true);
+    await page.keyboard.press('Tab');
+    await until(async () => (await boardOrder(page))[0] === 91);
+    expect((await boardOrder(page))[0]).toBe(91);
+    expect(posts).toEqual([]);
+  } finally {
+    await close();
+  }
+}, 30_000);
+
+e2e('arrange: touch drag autoscrolls while held still at the edge, and a second finger is ignored', async () => {
+  const { page, posts, close } = await arrangeBoard({ width: 390, height: 600, count: 9, touch: true });
+  try {
+    await startArranging(page);
+    const cdp = await page.context().newCDPSession(page);
+    const box = await page.locator('[data-arrange-handle="91"]').boundingBox();
+    const start = { x: box!.x + 22, y: box!.y + 22, id: 1 };
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: Array<{ x: number; y: number; id: number }>) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+    await touch('touchStart', [start]);
+    for (let y = start.y; y < 560; y += 40) await touch('touchMove', [{ ...start, y }]);
+    const held = { ...start, y: 580 };
+    await touch('touchMove', [held]);
+    const bottomed = () =>
+      page.evaluate(() => window.scrollY > 100 && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2);
+    await until(bottomed);
+    expect(await bottomed()).toBe(true);
+    await touch('touchStart', [held, { x: 200, y: 200, id: 2 }]);
+    await touch('touchEnd', [held]);
+    expect(await page.locator('.drag-ghost').count()).toBe(1);
+    await touch('touchMove', [{ ...held, y: 560 }]);
+    await touch('touchEnd', []);
+    await slotsAtRest(page);
+    await until(() => posts.length > 0);
+    expect(posts.length).toBe(1);
+    expect(posts[0].ids.indexOf(91)).toBeGreaterThan(5);
+    expect(await boardOrder(page)).toEqual(posts[0].ids);
+  } finally {
+    await close();
+  }
+}, 30_000);
+
+e2e('arrange: entering the mode keeps card heights, the ghost matches its card, compact spacing holds', async () => {
+  const { page, close } = await arrangeBoard({ width: 1280, height: 900, compact: true });
+  try {
+    const heights = () =>
+      page.locator('.grid .card').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().height)));
+    const normal = await heights();
+    expect(await page.locator('.widget-slot').first().evaluate((el) => getComputedStyle(el).marginBottom)).toBe('12px');
+    await startArranging(page);
+    expect(await heights()).toEqual(normal);
+    const box = await page.locator('[data-arrange-handle="92"]').boundingBox();
+    await page.mouse.move(box!.x + 22, box!.y + 22);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 40, box!.y + 30, { steps: 4 });
+    await page.locator('.drag-ghost').waitFor();
+    // The ghost sits under the pointer, wherever the card was grabbed.
+    const ghostGrip = await page.locator('.drag-ghost [data-control="grip"]').boundingBox();
+    expect(Math.abs(ghostGrip!.x + ghostGrip!.width / 2 - (box!.x + 40))).toBeLessThan(4);
+    expect(Math.abs(ghostGrip!.y + ghostGrip!.height / 2 - (box!.y + 30))).toBeLessThan(4);
+    // Unscaled size: the ghost is the whole card, controls included.
+    expect(await page.locator('.drag-ghost').evaluate((el) => el.offsetHeight)).toBe(normal[1]);
+    expect(await page.locator('.drag-ghost [data-control="grip"]').count()).toBe(1);
+    await page.keyboard.press('Escape');
+    await slotsAtRest(page);
+    expect(await boardOrder(page)).toEqual([91, 92, 93]);
+    await page.mouse.up();
+    // Escape only put the card back; the mode is still on.
+    expect(await page.locator('.arrange-bar').count()).toBe(1);
+  } finally {
+    await close();
+  }
+}, 30_000);
+
 e2e('dashboard arrange mode reorders by button, keyboard pick-up, and pointer drag', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const rows = [
@@ -898,6 +1116,7 @@ e2e('dashboard arrange mode reorders by button, keyboard pick-up, and pointer dr
     await page.waitForFunction(
       () => [...document.querySelectorAll('.widget-slot')].map((el) => (el as HTMLElement).dataset.widgetId).join() === '92,91,93',
     );
+    await until(() => reorderPosts.at(-1)?.ids.join() === '92,91,93');
     expect(reorderPosts.at(-1)?.ids).toEqual([92, 91, 93]);
     expect(await liveText()).toContain('Alpha moved to position 2 of 3');
 
@@ -925,6 +1144,7 @@ e2e('dashboard arrange mode reorders by button, keyboard pick-up, and pointer dr
     expect(await liveText()).toContain('Beta move cancelled');
 
     // Pointer drag from the grip: ghost follows, drop saves.
+    await slotsAtRest(page);
     const handleBox = await page.locator('[data-arrange-handle="91"]').boundingBox();
     const firstSlotBox = await page.locator('.widget-slot[data-widget-id="92"]').boundingBox();
     expect(handleBox).not.toBeNull();
@@ -988,6 +1208,7 @@ e2e('mobile order editor at phone width reorders independently and resets to des
     await page.waitForFunction(
       () => [...document.querySelectorAll('.mobile-row .mobile-names strong')].map((el) => el.textContent).join() === 'Beta,Alpha,Gamma',
     );
+    await until(() => mobilePosts.at(-1)?.ids.join() === '92,91,93');
     expect(mobilePosts.at(-1)?.ids).toEqual([92, 91, 93]);
     expect(await page.locator('[aria-live="polite"]').first().innerText()).toContain(
       'Beta moved to position 1 of 3 in the mobile order',
@@ -998,14 +1219,21 @@ e2e('mobile order editor at phone width reorders independently and resets to des
     await page.waitForFunction(
       () => [...document.querySelectorAll('.mobile-row .mobile-names strong')].map((el) => el.textContent).join() === 'Gamma,Beta,Alpha',
     );
+    await until(() => mobilePosts.at(-1)?.ids.join() === '93,92,91');
     expect(mobilePosts.at(-1)?.ids).toEqual([93, 92, 91]);
 
     await page.getByRole('button', { name: 'Use desktop order' }).click();
     await page.waitForFunction(
       () => [...document.querySelectorAll('.mobile-row .mobile-names strong')].map((el) => el.textContent).join() === 'Alpha,Beta,Gamma',
     );
+    for (let i = 0; i < 40 && resetPosts === 0; i++) await page.waitForTimeout(50);
     expect(resetPosts).toBe(1);
     expect(await page.locator('.mobile-status').innerText()).toContain('No custom mobile order yet');
+
+    // While phones follow the desktop, reordering the desktop list moves this one too.
+    await page.route('**/api/integrations/reorder', (route) => route.fulfill({ contentType: 'application/json', body: '{}' }));
+    await page.locator('.svc-card .row-actions').first().getByRole('button', { name: 'Move down' }).click();
+    expect(await mobileNames()).toEqual(['Beta', 'Alpha', 'Gamma']);
   } finally {
     await page.close();
   }

@@ -4,165 +4,175 @@
   import { initStream } from '$lib/stores';
   import type { Dashboard, IntegrationRow } from '$lib/types';
   import {
+    edgeScrollSpeed,
     fullOrderForScope,
     insertionIndexWithout,
     moveIdBy,
     moveIdTo,
     resolveMobileOrder,
+    slotAt,
     sortDesktop,
     visibleInOrder,
     withScopeOrder,
   } from '$lib/order';
+  import { createOrderSaver, postOrder } from '$lib/order-saver';
+  import { captureSlots, EASE, playSlots, restingBox, restingBoxes } from '$lib/slot-motion';
   import { motionMs } from '$lib/motion';
-  import { onMount, tick } from 'svelte';
-  import { flip } from 'svelte/animate';
+  import { onMount, tick, untrack } from 'svelte';
+  import { fade } from 'svelte/transition';
   import { Check, ChevronDown, ChevronUp, GripVertical, RotateCcw, Undo2, X } from '@lucide/svelte';
 
   let { config }: { config: Dashboard } = $props();
 
   const MOBILE_QUERY = '(max-width: 720px)';
+  const UNDO_LIMIT = 20;
+
+  /** A saved order: every row id, or null for "phones follow the desktop". */
+  type Order = number[] | null;
 
   let integrations = $state<IntegrationRow[]>([]);
   let isMobile = $state(typeof matchMedia === 'function' ? matchMedia(MOBILE_QUERY).matches : false);
 
   // --- arrange mode state -------------------------------------------------
   let arranging = $state(false);
-  /** Visible widget ids in the in-progress arrange order. */
-  let draftIds = $state<number[]>([]);
-  let entryMobile = $state(false);
-  /** Full id list (both scopes' rows) at arrange entry, for Cancel/Reset. */
-  let sessionSnapshot = $state<number[] | null>(null);
-  let undoStack = $state<Array<{ mobile: boolean; ids: number[] }>>([]);
+  /** Which order this session edits; fixed at entry. */
+  let sessionMobile = $state(false);
+  let sessionStart = $state<Order>(null);
+  let undoStack = $state<Order[]>([]);
   let announcement = $state('');
   let saveError = $state<string | null>(null);
+  /** Cards have been able to move: their entrance animations must not replay. */
+  let settled = $state(false);
 
-  // Keyboard pick-up state: arrows preview freely, Space drops (saves),
-  // Escape restores the draft from before the pick-up with no save at all.
+  /** Unsaved order shown while a card is held (pointer or keyboard). */
+  let preview = $state<number[] | null>(null);
   let pickedId = $state<number | null>(null);
-  let pickupDraft = $state<number[] | null>(null);
-
-  // Pointer drag state: a fixed ghost follows the pointer while the other
-  // cards live-reorder underneath (FLIP-animated); the drop is what saves.
   let dragId = $state<number | null>(null);
-  let dragStartDraft: number[] | null = null;
-  let dragOffset = { x: 0, y: 0 };
-  let ghost: HTMLElement | null = null;
+  /** Card whose ghost is still gliding into its slot after a drop. */
+  let landingId = $state<number | null>(null);
+
+  let grid = $state<HTMLElement | null>(null);
+  /** Card that travels above the others in the next reorder. */
+  let leadId: number | null = null;
 
   const byId = $derived(new Map(integrations.map((r) => [r.id, r])));
-
-  const visible = $derived(visibleInOrder(integrations, isMobile));
-
   const displayed = $derived(
-    arranging
-      ? draftIds.flatMap((id) => {
-          const row = byId.get(id);
-          return row ? [row] : [];
-        })
-      : visible,
+    preview
+      ? preview.flatMap((id) => byId.get(id) ?? [])
+      : visibleInOrder(integrations, isMobile),
   );
-
+  const ids = $derived(displayed.map((r) => r.id));
   const hasCustomMobile = $derived(integrations.some((r) => (r.mobilePosition ?? null) !== null));
+  const sessionChanged = $derived(!sameOrder(orderOf(sessionMobile), sessionStart));
 
   function nameOf(id: number): string {
     return byId.get(id)?.name ?? 'Widget';
   }
 
-  function sameIds(a: readonly number[], b: readonly number[]): boolean {
-    return a.length === b.length && a.every((v, i) => v === b[i]);
+  function sameOrder(a: Order, b: Order): boolean {
+    return a === b || (a !== null && b !== null && a.join() === b.join());
   }
 
-  function announceMove(id: number, draft: readonly number[]) {
-    const idx = draft.indexOf(id);
-    if (idx >= 0) announcement = `${nameOf(id)} moved to position ${idx + 1} of ${draft.length}`;
+  function announceMove(id: number) {
+    announcement = `${nameOf(id)} moved to position ${ids.indexOf(id) + 1} of ${ids.length}`;
   }
 
-  /** Full id list for a scope from the current rows (no draft applied). */
-  function currentFullIds(mobile: boolean): number[] {
+  // --- card motion --------------------------------------------------------
+  // The pre-effect sees the DOM just before it changes, the effect just after.
+  const layoutKey = $derived(`${arranging}|${ids.join()}`);
+  let before: Map<string, DOMRect> | null = null;
+  $effect.pre(() => {
+    void layoutKey;
+    untrack(() => {
+      before = grid ? captureSlots(grid) : null;
+    });
+  });
+  $effect(() => {
+    void layoutKey;
+    untrack(() => {
+      if (grid && before) playSlots(grid, before, leadId);
+      before = null;
+      leadId = null;
+    });
+  });
+
+  // --- saving -------------------------------------------------------------
+  // Orders apply on screen at once and save in the background, so quick
+  // successive moves build on each other instead of on the last response.
+
+  function orderOf(mobile: boolean): Order {
+    if (mobile && !hasCustomMobile) return null;
     return (mobile ? resolveMobileOrder(integrations) : sortDesktop(integrations)).map((r) => r.id);
   }
 
-  async function persist(fullIds: number[], mobile: boolean): Promise<boolean> {
-    try {
-      const res = await fetch(mobile ? '/api/integrations/mobile-reorder' : '/api/integrations/reorder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: fullIds }),
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
+  function showOrder(order: Order, mobile: boolean) {
+    integrations =
+      order === null
+        ? integrations.map((r) => ({ ...r, mobilePosition: null }))
+        : withScopeOrder(integrations, order, mobile);
   }
 
-  function applyLocal(fullIds: number[], mobile: boolean) {
-    integrations = withScopeOrder(integrations, fullIds, mobile);
-  }
+  type Snapshot = { order: Order; undo: Order[] };
 
-  /**
-   * Save a visible draft order (autosave on drop / button move). Pushes the
-   * pre-move full order onto the undo stack; on failure the draft reverts to
-   * the rows' saved order so the board never shows an unsaved lie.
-   */
-  async function commitDraft(targetDraft: number[]): Promise<boolean> {
-    const mobile = isMobile;
-    const previousFull = currentFullIds(mobile);
-    const full = fullOrderForScope(integrations, mobile, targetDraft);
-    if (sameIds(full, previousFull)) {
-      draftIds = targetDraft;
-      return true;
-    }
-    const ok = await persist(full, mobile);
-    if (!ok) {
-      draftIds = visibleInOrder(integrations, mobile).map((r) => r.id);
-      saveError = 'Could not save the new order — it was reverted. Check the connection and try again.';
-      announcement = saveError;
-      return false;
-    }
-    undoStack = [...undoStack.slice(-19), { mobile, ids: previousFull }];
-    applyLocal(full, mobile);
-    draftIds = targetDraft;
+  function saverFor(mobile: boolean) {
+    return createOrderSaver<Snapshot>({
+      save: ({ order }) => postOrder(order, mobile),
+      revert: ({ order, undo }) => {
+        showOrder(order, mobile);
+        undoStack = undo;
+        saveError =
+          'Could not save the new order, so the last saved order is back. Check the connection and try again.';
+        announcement = saveError;
+      },
+    });
+  }
+  const savers = { desktop: saverFor(false), mobile: saverFor(true) };
+
+  function setOrder(order: Order, undo: Order[]) {
+    const previous = { order: orderOf(sessionMobile), undo: undoStack };
+    showOrder(order, sessionMobile);
+    undoStack = undo;
     saveError = null;
-    return true;
+    savers[sessionMobile ? 'mobile' : 'desktop'].push({ order, undo }, previous);
   }
+
+  function withUndo(): Order[] {
+    return [...undoStack, orderOf(sessionMobile)].slice(-UNDO_LIMIT);
+  }
+
+  /** Save a new order of the visible cards. */
+  function commit(visibleIds: number[]) {
+    const current = visibleInOrder(integrations, sessionMobile).map((r) => r.id);
+    if (!sameOrder(current, visibleIds)) {
+      setOrder(fullOrderForScope(integrations, sessionMobile, visibleIds), withUndo());
+    }
+  }
+
+  // --- session ------------------------------------------------------------
 
   function enterArrange() {
     if (integrations.length === 0) return;
-    entryMobile = isMobile;
-    sessionSnapshot = currentFullIds(isMobile);
+    sessionMobile = isMobile;
+    sessionStart = orderOf(isMobile);
     undoStack = [];
     saveError = null;
-    draftIds = visibleInOrder(integrations, isMobile).map((r) => r.id);
+    settled = true;
     arranging = true;
     announcement =
       'Arrange mode. Drag a card by its grip handle, or use its Move up and Move down buttons. ' +
       'On the grip, press Space to pick a card up, arrow keys to move it, Space again to drop, Escape to cancel.';
   }
 
-  async function exitArrange(restoreSession: boolean) {
-    cancelActiveDragOrPickup();
-    const mobile = entryMobile;
-    const snapshot = sessionSnapshot;
+  async function exitArrange(restore: boolean) {
+    release();
+    const restored = restore && sessionChanged;
+    if (restored) setOrder(sessionStart, []);
     arranging = false;
-    pickedId = null;
-    pickupDraft = null;
-    let restoreFailed = false;
-    // Skip the write when nothing actually moved: persisting an untouched
-    // snapshot would stamp custom mobile ranks onto a follow-desktop board.
-    if (restoreSession && snapshot && !sameIds(currentFullIds(mobile), snapshot)) {
-      if (await persist(snapshot, mobile)) {
-        applyLocal(snapshot, mobile);
-        saveError = null;
-      } else {
-        restoreFailed = true;
-        saveError = 'Could not restore the previous order — the saved order was kept.';
-      }
-    }
-    sessionSnapshot = null;
     undoStack = [];
-    announcement = restoreFailed
-      ? saveError
-      : restoreSession
-        ? 'Arranging cancelled. Previous order restored.'
+    announcement = restored
+      ? 'Arranging cancelled. Previous order restored.'
+      : restore
+        ? 'Arranging cancelled.'
         : 'Arranging done.';
     await tick();
     document.querySelector<HTMLElement>('[data-arrange-toggle]')?.focus({ preventScroll: true });
@@ -173,245 +183,290 @@
     else enterArrange();
   }
 
-  // Crossing the 720px breakpoint mid-session would silently retarget the
-  // draft to the other scope; end the session instead (saves already made
-  // stay saved in the scope they were made in).
+  // Crossing the 720px breakpoint mid-session would silently retarget it to
+  // the other order; end the session instead (what was saved stays saved).
   $effect(() => {
-    if (arranging && isMobile !== entryMobile) void exitArrange(false);
+    if (arranging && isMobile !== sessionMobile) untrack(() => void exitArrange(false));
   });
 
-  async function undo() {
-    const top = undoStack[undoStack.length - 1];
-    if (!top) return;
-    undoStack = undoStack.slice(0, -1);
-    if (await persist(top.ids, top.mobile)) {
-      applyLocal(top.ids, top.mobile);
-      draftIds = visibleInOrder(integrations, top.mobile).map((r) => r.id);
-      saveError = null;
-      announcement = 'Undid the last move.';
-    } else {
-      undoStack = [...undoStack, top];
-      saveError = 'Could not undo — the order was kept. Check the connection and try again.';
-      announcement = saveError;
-    }
+  function undo() {
+    release();
+    if (undoStack.length === 0) return;
+    setOrder(undoStack[undoStack.length - 1], undoStack.slice(0, -1));
+    announcement = 'Undid the last move.';
   }
 
-  async function resetOrder() {
-    const mobile = isMobile;
-    if (mobile) {
-      // "Use desktop order": clear every custom mobile rank.
-      const previousFull = currentFullIds(true);
-      try {
-        const res = await fetch('/api/integrations/mobile-reset', { method: 'POST' });
-        if (!res.ok) throw new Error('reset failed');
-      } catch {
-        saveError = 'Could not clear the mobile order — it was kept.';
-        announcement = saveError;
-        return;
-      }
-      if (hasCustomMobile) undoStack = [...undoStack.slice(-19), { mobile: true, ids: previousFull }];
-      integrations = integrations.map((r) => ({ ...r, mobilePosition: null }));
-      draftIds = visibleInOrder(integrations, false).map((r) => r.id);
-      saveError = null;
-      announcement = 'Mobile order cleared. Phones now follow the desktop order.';
-      return;
-    }
-    // Desktop has no second store to clear: reset means back to session start.
-    if (!sessionSnapshot) return;
-    const target = visibleInOrder(
-      withScopeOrder(integrations, sessionSnapshot, false),
-      false,
-    ).map((r) => r.id);
-    if (await commitDraft(target)) announcement = 'Order reset to how it was when arranging started.';
+  function resetOrder() {
+    release();
+    // Desktop has no second order to fall back to: reset goes to session start.
+    setOrder(sessionMobile ? null : sessionStart, withUndo());
+    announcement = sessionMobile
+      ? 'Mobile order cleared. Phones now follow the desktop order.'
+      : 'Order reset to how it was when arranging started.';
   }
 
-  // --- non-drag moves (buttons) ------------------------------------------
-
-  function moveByButton(id: number, delta: -1 | 1) {
-    const target = moveIdBy(draftIds, id, delta);
-    if (sameIds(target, draftIds)) return;
-    void commitDraft(target).then((ok) => {
-      if (ok) announceMove(id, target);
-      void focusHandle(id);
-    });
-  }
-
-  // --- keyboard pick-up / move / drop -------------------------------------
-
-  async function focusHandle(id: number) {
-    await tick();
-    document.querySelector<HTMLElement>(`[data-arrange-handle="${id}"]`)?.focus({ preventScroll: true });
-  }
-
-  function pickup(id: number) {
-    pickedId = id;
-    pickupDraft = [...draftIds];
-    const idx = draftIds.indexOf(id);
-    announcement =
-      `${nameOf(id)} picked up at position ${idx + 1} of ${draftIds.length}. ` +
-      'Use the arrow keys to move it, Space or Enter to drop, Escape to cancel.';
-  }
-
-  function cancelPickup() {
-    if (pickupDraft) draftIds = pickupDraft;
-    announcement = `${nameOf(pickedId ?? -1)} move cancelled.`;
-    pickedId = null;
-    pickupDraft = null;
-  }
-
-  function dropPickup() {
-    const id = pickedId;
-    if (id === null) return;
-    pickedId = null;
-    pickupDraft = null;
-    void commitDraft(draftIds).then((ok) => {
-      if (ok) announceMove(id, draftIds);
-      void focusHandle(id);
-    });
-  }
-
-  function onHandleKeydown(e: KeyboardEvent, id: number) {
-    if (!arranging) return;
-    if (e.key === ' ' || e.key === 'Enter') {
-      e.preventDefault();
-      if (pickedId === id) dropPickup();
-      else if (pickedId === null) pickup(id);
-      return;
-    }
-    if (pickedId !== id) return;
-    let delta: number | null = null;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') delta = 1;
-    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') delta = -1;
-    else if (e.key === 'Home') {
-      e.preventDefault();
-      draftIds = moveIdTo(draftIds, id, 0);
-      announceMove(id, draftIds);
-      return;
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      draftIds = moveIdTo(draftIds, id, draftIds.length - 1);
-      announceMove(id, draftIds);
-      return;
-    }
-    if (delta !== null) {
-      e.preventDefault();
-      draftIds = moveIdBy(draftIds, id, delta);
-      announceMove(id, draftIds);
-    }
-  }
-
-  // --- pointer drag (grip handle only) ------------------------------------
-  // shortcut: autoscroll only advances on pointermove events, <when to upgrade> if a stationary hold at the edge feels stuck on touch.
-
-  function removeGhost() {
-    ghost?.remove();
-    ghost = null;
-  }
-
-  // Drag tracking lives on window, not the handle: FLIP moves the handle's
-  // slot mid-drag, which can drop pointer capture before pointerup arrives.
-  function onDragWindowMove(e: PointerEvent) {
-    onHandlePointerMove(e);
-  }
-  function onDragWindowUp() {
-    endDrag(true);
-  }
-  function onDragWindowCancel() {
-    endDrag(false);
-  }
-  function removeDragListeners() {
-    window.removeEventListener('pointermove', onDragWindowMove);
-    window.removeEventListener('pointerup', onDragWindowUp);
-    window.removeEventListener('pointercancel', onDragWindowCancel);
-  }
-
-  function endDrag(commit: boolean) {
-    const id = dragId;
-    const start = dragStartDraft;
-    dragId = null;
-    dragStartDraft = null;
-    removeDragListeners();
-    removeGhost();
-    if (id === null || start === null) return;
-    if (!commit) {
-      draftIds = start;
-      announcement = `${nameOf(id)} move cancelled.`;
-      void focusHandle(id);
-      return;
-    }
-    if (sameIds(draftIds, start)) return;
-    void commitDraft(draftIds).then((ok) => {
-      if (ok) announceMove(id, draftIds);
-      void focusHandle(id);
-    });
-  }
-
-  function cancelActiveDragOrPickup() {
+  /** Put back a card that is still held, without saving. */
+  function release() {
     if (dragId !== null) endDrag(false);
     else if (pickedId !== null) cancelPickup();
   }
 
-  function onHandlePointerDown(e: PointerEvent, id: number) {
-    if (!arranging || pickedId !== null || dragId !== null) return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    const handle = e.currentTarget as HTMLElement;
-    const slot = handle.closest<HTMLElement>('.widget-slot');
-    const card = slot?.querySelector(':scope > .widget-inert')?.firstElementChild as HTMLElement | null;
-    if (!slot || !card) return;
-    e.preventDefault();
-    handle.setPointerCapture(e.pointerId);
-    const rect = slot.getBoundingClientRect();
-    dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-    dragStartDraft = [...draftIds];
-    dragId = id;
-    ghost = card.cloneNode(true) as HTMLElement;
-    ghost.classList.add('drag-ghost');
-    ghost.style.width = `${rect.width}px`;
-    ghost.style.margin = '0';
-    ghost.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0) scale(1.02)`;
-    document.body.append(ghost);
-    announcement = `${nameOf(id)} picked up.`;
-    window.addEventListener('pointermove', onDragWindowMove);
-    window.addEventListener('pointerup', onDragWindowUp);
-    window.addEventListener('pointercancel', onDragWindowCancel);
+  function slotOf(id: number): HTMLElement | null {
+    return grid?.querySelector<HTMLElement>(`[data-widget-id="${id}"]`) ?? null;
   }
 
-  function onHandlePointerMove(e: PointerEvent) {
-    if (dragId === null || !ghost) return;
-    ghost.style.transform =
-      `translate3d(${e.clientX - dragOffset.x}px, ${e.clientY - dragOffset.y}px, 0) scale(1.02)`;
-    // Autoscroll near the viewport edges while dragging.
-    if (e.clientY < 72) window.scrollBy(0, -16);
-    else if (e.clientY > window.innerHeight - 72) window.scrollBy(0, 16);
+  /** Moving a card in the DOM drops focus: put it back on one of its controls. */
+  async function refocus(id: number, control: 'grip' | 'up' | 'down' = 'grip') {
+    await tick();
+    const slot = slotOf(id);
+    const wanted = slot?.querySelector<HTMLButtonElement>(`[data-control="${control}"]`);
+    const target = wanted?.disabled ? slot?.querySelector<HTMLButtonElement>('[data-control="grip"]') : wanted;
+    target?.focus({ preventScroll: true });
+  }
 
-    const hit = document
-      .elementsFromPoint(e.clientX, e.clientY)
-      .map((el) => el.closest<HTMLElement>('.widget-slot'))
-      .find((el) => el !== null && Number(el.dataset.widgetId) !== dragId);
-    if (!hit) return;
-    const targetId = Number(hit.dataset.widgetId);
-    if (!draftIds.includes(targetId)) return;
-    const rect = hit.getBoundingClientRect();
-    const without = draftIds.filter((v) => v !== dragId);
-    const at = insertionIndexWithout(without, targetId, e.clientY, { top: rect.top, height: rect.height });
+  /** Bottom edge of the sticky header, which wraps to several rows on a phone. */
+  function headerBottom(): number {
+    return document.querySelector('header.top')?.getBoundingClientRect().bottom ?? 0;
+  }
+
+  /** After a button or keyboard move: keep focus, and scroll the card's resting place into view. */
+  async function follow(id: number, control: 'grip' | 'up' | 'down' = 'grip') {
+    await refocus(id, control);
+    const slot = slotOf(id);
+    if (!slot) return;
+    const box = restingBox(slot);
+    const top = headerBottom() + 16;
+    const overflow = box.top + box.height + 24 - window.innerHeight;
+    const by = box.top < top ? box.top - top : overflow > 0 ? Math.min(overflow, box.top - top) : 0;
+    if (by !== 0) window.scrollBy({ top: by, behavior: motionMs(1) ? 'smooth' : 'auto' });
+  }
+
+  // --- buttons ------------------------------------------------------------
+
+  function moveByButton(id: number, delta: -1 | 1) {
+    if (!arranging) return;
+    release();
+    leadId = id;
+    commit(moveIdBy(ids, id, delta));
+    announceMove(id);
+    void follow(id, delta < 0 ? 'up' : 'down');
+  }
+
+  // --- keyboard pick-up / move / drop -------------------------------------
+
+  function pickup(id: number) {
+    pickedId = id;
+    preview = ids;
+    announcement =
+      `${nameOf(id)} picked up at position ${ids.indexOf(id) + 1} of ${ids.length}. ` +
+      'Use the arrow keys to move it, Space or Enter to drop, Escape to cancel.';
+  }
+
+  function cancelPickup() {
+    if (pickedId === null) return;
+    leadId = pickedId;
+    announcement = `${nameOf(pickedId)} move cancelled.`;
+    pickedId = null;
+    preview = null;
+  }
+
+  function dropPickup(id: number) {
+    commit(ids);
+    pickedId = null;
+    preview = null;
+    announceMove(id);
+    void follow(id);
+  }
+
+  function onGripKeydown(e: KeyboardEvent, id: number) {
+    if (!arranging || dragId !== null) return;
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      if (e.repeat) return;
+      if (pickedId === id) dropPickup(id);
+      else pickup(id);
+      return;
+    }
+    if (pickedId !== id) return;
+    const from = ids.indexOf(id);
+    const targets: Record<string, number> = {
+      ArrowDown: from + 1,
+      ArrowRight: from + 1,
+      ArrowUp: from - 1,
+      ArrowLeft: from - 1,
+      Home: 0,
+      End: ids.length - 1,
+    };
+    const to = targets[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    leadId = id;
+    preview = moveIdTo(ids, id, to);
+    announceMove(id);
+    void follow(id);
+  }
+
+  // Leaving the grip puts the card back. A move also blurs it for an instant
+  // (the node is re-inserted), so look again once focus has been restored.
+  function onGripBlur(e: FocusEvent, id: number) {
+    const grip = e.currentTarget;
+    requestAnimationFrame(() => {
+      if (pickedId === id && document.activeElement !== grip) cancelPickup();
+    });
+  }
+
+  // --- pointer drag (grip only) -------------------------------------------
+  // A copy of the card follows the pointer while the real one marks the slot
+  // it would land in. Only the drop saves.
+
+  const GHOST_SCALE = 1.02;
+  let ghost: HTMLElement | null = null;
+  let pointer = { id: -1, x: 0, y: 0 };
+  let grab = { x: 0, y: 0 };
+  let lastSwap = { x: 0, y: 0 };
+  let dragMoved = false;
+  let frame = 0;
+
+  const ghostAt = () => `${pointer.x - grab.x}px ${pointer.y - grab.y}px`;
+
+  function removeGhost() {
+    ghost?.remove();
+    ghost = null;
+    landingId = null;
+  }
+
+  function onGripPointerDown(e: PointerEvent, id: number) {
+    if (!arranging || !grid || dragId !== null || !e.isPrimary || e.button !== 0) return;
+    const slot = slotOf(id);
+    if (!slot) return;
+    e.preventDefault();
+    release();
+    removeGhost();
+
+    // The grid holds the capture: the grip itself moves in the DOM mid-drag,
+    // which would silently drop it along with the final pointerup.
+    grid.setPointerCapture(e.pointerId);
+    const box = restingBox(slot);
+    pointer = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    grab = { x: e.clientX - box.left, y: e.clientY - box.top };
+    lastSwap = { x: e.clientX, y: e.clientY };
+
+    ghost = slot.cloneNode(true) as HTMLElement;
+    ghost.classList.remove('placeholder');
+    ghost.classList.add('drag-ghost');
+    ghost.removeAttribute('data-widget-id');
+    ghost.inert = true;
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.style.width = `${box.width}px`;
+    ghost.style.transformOrigin = `${grab.x}px ${grab.y}px`;
+    ghost.style.translate = ghostAt();
+    ghost.style.scale = String(motionMs(1) ? GHOST_SCALE : 1);
+    document.body.append(ghost);
+    ghost.animate([{ scale: '1' }, {}], { duration: motionMs(160), easing: EASE });
+
+    preview = ids;
+    dragId = id;
+    dragMoved = false;
+    announcement = `${nameOf(id)} picked up.`;
+    slot.querySelector<HTMLElement>('[data-control="grip"]')?.focus({ preventScroll: true });
+    frame = requestAnimationFrame(onDragFrame);
+  }
+
+  function onDragMove(e: PointerEvent) {
+    if (dragId === null || e.pointerId !== pointer.id) return;
+    pointer = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    dragMoved = true;
+  }
+
+  function onDragUp(e: PointerEvent) {
+    if (dragId === null || e.pointerId !== pointer.id) return;
+    pointer = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    if (dragMoved) reorderUnderPointer();
+    endDrag(true);
+  }
+
+  function onDragCancel(e: PointerEvent) {
+    if (e.pointerId === pointer.id) endDrag(false);
+  }
+
+  /** Once per frame: autoscroll at the edges (also while held still), then reorder. */
+  function onDragFrame() {
+    if (dragId === null || !ghost) return;
+    const top = headerBottom();
+    const speed = edgeScrollSpeed(pointer.y - top, window.innerHeight - top);
+    const scrollBefore = window.scrollY;
+    // Only once the pointer has moved: grabbing a card near an edge is not a request to scroll.
+    if (speed !== 0 && dragMoved) window.scrollBy(0, speed);
+    const scrolled = window.scrollY - scrollBefore;
+    lastSwap.y -= scrolled;
+    ghost.style.translate = ghostAt();
+    if (dragMoved) reorderUnderPointer();
+    frame = requestAnimationFrame(onDragFrame);
+  }
+
+  function reorderUnderPointer() {
+    if (dragId === null || !grid) return;
+    // Columns rebalance after every swap and can put another card under a
+    // still pointer; without this pause the board would shuffle by itself.
+    if (Math.hypot(pointer.x - lastSwap.x, pointer.y - lastSwap.y) < 8) return;
+    const target = slotAt(restingBoxes(grid), pointer.x, pointer.y);
+    if (!target || target.id === dragId) return;
+    const next = ids.filter((id) => id !== dragId);
+    const at = insertionIndexWithout(next, target.id, pointer.y, target);
     if (at < 0) return;
-    const next = [...without];
     next.splice(at, 0, dragId);
-    if (!sameIds(next, draftIds)) draftIds = next;
+    if (sameOrder(next, ids)) return;
+    lastSwap = { x: pointer.x, y: pointer.y };
+    preview = next;
+  }
+
+  function endDrag(save: boolean) {
+    const id = dragId;
+    if (id === null) return;
+    cancelAnimationFrame(frame);
+    if (grid?.hasPointerCapture(pointer.id)) grid.releasePointerCapture(pointer.id);
+    if (save) commit(ids);
+    dragId = null;
+    preview = null;
+    if (save) announceMove(id);
+    else announcement = `${nameOf(id)} move cancelled.`;
+    void land(id);
+    // No scrolling here: it would move the slot away from the landing ghost.
+    if (arranging) void refocus(id);
+  }
+
+  /** Glide the ghost into the slot, then hand over to the real card. */
+  async function land(id: number) {
+    const el = ghost;
+    if (!el) return;
+    landingId = id;
+    await tick();
+    const slot = slotOf(id);
+    const duration = motionMs(220);
+    if (slot && duration > 0 && ghost === el) {
+      const box = restingBox(slot);
+      await el
+        .animate([{}, { translate: `${box.left}px ${box.top}px`, scale: '1' }], {
+          duration,
+          easing: EASE,
+          fill: 'forwards',
+        })
+        .finished.catch(() => {});
+    }
+    if (ghost === el) removeGhost(); // else a new drag already replaced it
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
-    if (e.key !== 'Escape') return;
+    if (e.key !== 'Escape' || e.defaultPrevented || !arranging) return;
     if (document.querySelector('dialog[open]')) return; // let the dialog own Escape
-    if (dragId !== null || pickedId !== null) {
-      e.preventDefault();
-      const pid = pickedId;
-      cancelActiveDragOrPickup();
-      if (pid !== null) void focusHandle(pid);
-    } else if (arranging) {
-      e.preventDefault();
+    e.preventDefault();
+    const picked = pickedId;
+    if (picked === null && dragId === null) {
       void exitArrange(false);
+      return;
     }
+    release();
+    if (picked !== null) void follow(picked);
   }
 
   onMount(() => {
@@ -423,36 +478,39 @@
     const cleanupStream = initStream();
     const mq = matchMedia(MOBILE_QUERY);
     const onChange = (ev: MediaQueryListEvent) => {
+      settled = true;
       isMobile = ev.matches;
     };
     mq.addEventListener('change', onChange);
     return () => {
       cleanupStream();
       mq.removeEventListener('change', onChange);
-      removeDragListeners();
+      cancelAnimationFrame(frame);
       removeGhost();
     };
   });
 </script>
 
-<svelte:window onkeydown={onWindowKeydown} />
+<svelte:window
+  onkeydown={onWindowKeydown}
+  onpointermove={onDragMove}
+  onpointerup={onDragUp}
+  onpointercancel={onDragCancel}
+/>
 
 <Header {config} {integrations} {arranging} onToggleArrange={toggleArrange} />
 
-<main class="page">
+<main class="page" class:arranging-page={arranging}>
   {#if arranging}
-    <div class="arrange-bar" role="region" aria-label="Arrange widgets">
+    <div class="arrange-bar" role="region" aria-label="Arrange widgets" in:fade={{ duration: 200 }}>
       <p id="arrange-help" class="arrange-help">
-        <strong>Arranging {isMobile ? 'the phone layout' : 'the desktop layout'}.</strong>
+        <strong>Arranging {sessionMobile ? 'the phone layout' : 'the desktop layout'}.</strong>
         Drag a card by its grip, or use its Move up / Move down buttons. Changes save immediately.
-        On a grip: Space picks a card up, arrow keys move it, Space drops, Escape cancels.
-        {#if isMobile}
-          Phone order is stored separately — the desktop order does not change.
+        <span class="arrange-keys">On a grip: Space picks a card up, arrow keys move it, Space drops, Escape cancels.</span>
+        {#if sessionMobile}
+          Phone order is stored separately, so the desktop order does not change.
         {/if}
       </p>
-      {#if saveError}
-        <p class="arrange-error" role="alert">{saveError}</p>
-      {/if}
       <div class="arrange-actions">
         <button type="button" class="arrange-action" onclick={undo} disabled={undoStack.length === 0}>
           <Undo2 size={16} /> Undo
@@ -461,9 +519,9 @@
           type="button"
           class="arrange-action"
           onclick={resetOrder}
-          disabled={isMobile ? !hasCustomMobile : sessionSnapshot === null || sameIds(currentFullIds(false), sessionSnapshot)}
+          disabled={sessionMobile ? !hasCustomMobile : !sessionChanged}
         >
-          <RotateCcw size={16} /> {isMobile ? 'Use desktop order' : 'Reset order'}
+          <RotateCcw size={16} /> {sessionMobile ? 'Use desktop order' : 'Reset order'}
         </button>
         <button type="button" class="arrange-action" onclick={() => void exitArrange(true)}>
           <X size={16} /> Cancel
@@ -475,38 +533,49 @@
     </div>
   {/if}
 
-  <div class="grid" class:arranging>
+  <!-- Outside the bar: a save can still fail after Done or Cancel closed it. -->
+  {#if saveError}
+    <div class="arrange-error" role="alert" transition:fade={{ duration: 150 }}>
+      <span>{saveError}</span>
+      <button type="button" class="arrange-action" onclick={() => (saveError = null)}>Dismiss</button>
+    </div>
+  {/if}
+
+  <div class="grid" class:arranging class:settled class:dragging={dragId !== null} bind:this={grid}>
     {#each displayed as integration, i (integration.id)}
       <div
         class="widget-slot"
         data-widget-id={integration.id}
-        class:drag-source={dragId === integration.id}
+        class:arranged={arranging}
+        class:placeholder={dragId === integration.id || landingId === integration.id}
         class:picked={pickedId === integration.id}
-        animate:flip={{ duration: motionMs(180) }}
       >
         <div class="widget-inert" inert={arranging}>
           <WidgetHost {integration} />
         </div>
         {#if arranging}
-          <div class="arrange-controls">
+          <div class="arrange-controls" transition:fade={{ duration: 150 }}>
             <button
               type="button"
               class="arrange-btn handle"
+              data-control="grip"
               data-arrange-handle={integration.id}
               aria-label={`Reorder ${integration.name}`}
-              aria-grabbed={pickedId === integration.id || dragId === integration.id}
+              aria-pressed={pickedId === integration.id || dragId === integration.id}
               aria-describedby="arrange-help"
               title="Drag to reorder, or press Space and use the arrow keys"
-              onpointerdown={(e) => onHandlePointerDown(e, integration.id)}
-              onkeydown={(e) => onHandleKeydown(e, integration.id)}
+              onpointerdown={(e) => onGripPointerDown(e, integration.id)}
+              onkeydown={(e) => onGripKeydown(e, integration.id)}
+              onblur={(e) => onGripBlur(e, integration.id)}
             >
               <GripVertical size={18} />
             </button>
+            <span class="arrange-name" title={integration.name}>{integration.name}</span>
             <span class="arrange-pos" aria-hidden="true">{i + 1} of {displayed.length}</span>
-            <span class="arrange-spacer"></span>
             <button
               type="button"
               class="arrange-btn"
+              data-control="up"
               aria-label={`Move ${integration.name} up`}
               title={`Move ${integration.name} up`}
               disabled={i === 0}
@@ -517,6 +586,7 @@
             <button
               type="button"
               class="arrange-btn"
+              data-control="down"
               aria-label={`Move ${integration.name} down`}
               title={`Move ${integration.name} down`}
               disabled={i === displayed.length - 1}
@@ -531,7 +601,7 @@
   </div>
 
   {#if arranging}
-    <div class="arrange-floating">
+    <div class="arrange-floating" transition:fade={{ duration: 150 }}>
       <button
         type="button"
         class="arrange-action primary"
@@ -551,25 +621,51 @@
     position: relative;
   }
 
-  /* In arrange mode the controls bar owns the top strip of each card, so
-     card content drops below it instead of showing through the glass. */
-  .arranging .widget-inert :global(.card) {
-    padding-top: 76px;
+  /* The controls take the place of the card's own heading, so entering arrange
+     mode changes no card's height and the board keeps its shape. */
+  .widget-slot :global(.chead) {
+    transition: opacity 0.15s var(--ease);
   }
 
-  .widget-slot.picked {
-    outline: 2px solid var(--accent);
-    outline-offset: 3px;
+  .widget-slot.arranged :global(.chead) {
+    opacity: 0;
+  }
+
+  .widget-slot > .widget-inert {
+    transition: opacity 0.15s var(--ease);
+  }
+
+  .widget-slot.picked > .widget-inert :global(.card) {
+    border-color: var(--accent);
+    box-shadow:
+      0 0 0 1px var(--accent),
+      var(--shadow-hi);
+  }
+
+  /* Where the held card will land. */
+  .widget-slot.placeholder > * {
+    opacity: 0;
+  }
+
+  .widget-slot.placeholder::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 2px dashed var(--accent);
     border-radius: var(--radius);
+    background: var(--accent-soft);
+    pointer-events: none;
   }
 
-  .widget-slot.drag-source > .widget-inert {
-    opacity: 0.35;
+  .grid.dragging {
+    cursor: grabbing;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
-  .widget-slot.drag-source > .widget-inert :global(.card) {
-    outline: 2px dashed var(--accent);
-    outline-offset: -2px;
+  .arranging-page {
+    /* Room for the floating Done button under the last card. */
+    padding-bottom: 92px;
   }
 
   .arrange-bar {
@@ -598,9 +694,17 @@
   }
 
   .arrange-error {
-    flex-basis: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-bottom: 20px;
+    padding: 8px 8px 8px 16px;
+    border: 1px solid var(--down);
+    border-radius: var(--radius-sm);
     color: var(--down);
-    font-size: 0.85rem;
+    font-size: 0.88rem;
     font-weight: 600;
   }
 
@@ -626,6 +730,21 @@
     cursor: pointer;
   }
 
+  .arrange-action,
+  .arrange-btn {
+    transition:
+      transform 0.15s var(--ease),
+      background-color 0.15s var(--ease),
+      border-color 0.15s var(--ease),
+      color 0.15s var(--ease),
+      opacity 0.15s var(--ease);
+  }
+
+  .arrange-action:active:not(:disabled),
+  .arrange-btn:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
   .arrange-action:hover:not(:disabled) {
     border-color: var(--accent);
     color: var(--accent-ink);
@@ -637,43 +756,35 @@
   }
 
   .arrange-action.primary {
-    background: var(--accent);
+    background: var(--accent-soft);
     border-color: var(--accent);
-    color: #fff;
-  }
-
-  .arrange-action.primary:hover {
-    color: #fff;
-    filter: brightness(1.06);
+    color: var(--accent-ink);
   }
 
   .arrange-controls {
     position: absolute;
-    top: 10px;
-    left: 10px;
-    right: 10px;
+    top: 8px;
+    left: 8px;
+    right: 8px;
     z-index: 5;
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 4px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--glass-brd);
-    background: color-mix(in srgb, var(--glass) 78%, var(--surface-2));
-    -webkit-backdrop-filter: var(--blur);
-    backdrop-filter: var(--blur);
-    box-shadow: var(--shadow);
-    pointer-events: none;
+  }
+
+  :global(:root[data-density='compact']) .arrange-controls {
+    top: 4px;
+    left: 4px;
+    right: 4px;
   }
 
   .arrange-btn {
-    pointer-events: auto;
     flex: none;
     width: 44px;
     height: 44px;
     display: grid;
     place-items: center;
-    border-radius: 10px;
+    border-radius: var(--radius-sm);
     border: 1px solid var(--glass-brd);
     background: var(--surface-2);
     color: var(--ink);
@@ -697,14 +808,20 @@
     -webkit-user-select: none;
   }
 
-  .arrange-btn.handle:active {
-    cursor: grabbing;
+  .arrange-btn.handle[aria-pressed='true'] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-ink);
   }
 
-  .arrange-btn.handle[aria-grabbed='true'] {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #fff;
+  .arrange-name {
+    flex: 1;
+    min-width: 0;
+    padding-left: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 700;
   }
 
   .arrange-pos {
@@ -716,8 +833,9 @@
     padding: 0 2px;
   }
 
-  .arrange-spacer {
-    flex: 1;
+  /* The copy is not re-rendered, so its rank would go stale as it moves. */
+  :global(.drag-ghost) .arrange-pos {
+    visibility: hidden;
   }
 
   .arrange-floating {
@@ -727,16 +845,30 @@
     z-index: 30;
   }
 
+  /* It floats over cards, so its tint needs an opaque base. */
+  .arrange-floating .arrange-action {
+    background:
+      linear-gradient(var(--accent-soft), var(--accent-soft)),
+      var(--wall);
+    box-shadow: var(--shadow);
+  }
+
   @media (max-width: 720px) {
     .arrange-bar {
       padding: 12px;
     }
+    /* Still read out through aria-describedby. */
+    .arrange-keys {
+      display: none;
+    }
     .arrange-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
       margin-left: 0;
       width: 100%;
     }
-    .arrange-action {
-      flex: 1;
+    .arrange-actions .arrange-action {
+      padding-inline: 8px;
     }
   }
 </style>

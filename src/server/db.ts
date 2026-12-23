@@ -244,9 +244,7 @@ export type IntegrationRow = {
 };
 
 /** Caller input for create/update: ordering fields are server-owned. */
-export type IntegrationInput = Omit<IntegrationRow, 'id' | 'position' | 'mobilePosition'> & {
-  mobilePosition?: number | null;
-};
+export type IntegrationInput = Omit<IntegrationRow, 'id' | 'position' | 'mobilePosition'>;
 
 type Raw = {
   id: number;
@@ -284,7 +282,7 @@ export function createIntegration(input: IntegrationInput): IntegrationRow {
   ).p;
   const info = db
     .query(
-      'INSERT INTO integrations (name, type, config, enabled, refresh_seconds, position, mobile_position) VALUES ($name,$type,$config,$enabled,$rs,$pos,$mpos)',
+      'INSERT INTO integrations (name, type, config, enabled, refresh_seconds, position) VALUES ($name,$type,$config,$enabled,$rs,$pos)',
     )
     .run({
       $name: input.name,
@@ -293,9 +291,6 @@ export function createIntegration(input: IntegrationInput): IntegrationRow {
       $enabled: input.enabled ? 1 : 0,
       $rs: input.refreshSeconds,
       $pos: nextPos,
-      // New rows append at the end of both orders: a custom mobile order
-      // keeps its ranks, inherited rows fall after them (see order.ts).
-      $mpos: input.mobilePosition ?? null,
     });
   return getIntegration(Number(info.lastInsertRowid)) as IntegrationRow;
 }

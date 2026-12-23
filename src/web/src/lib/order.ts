@@ -108,6 +108,35 @@ export function moveIdBy(ids: readonly number[], id: number, delta: number): num
 }
 
 export type SlotRect = { top: number; height: number };
+export type SlotBox = SlotRect & { id: number; left: number; width: number };
+
+/**
+ * Card a pointer is aiming at: the column nearest to it, then the nearest card
+ * in that column. Pointing into a gutter or below a short column therefore
+ * still resolves to a card instead of doing nothing.
+ */
+export function slotAt(boxes: readonly SlotBox[], x: number, y: number): SlotBox | null {
+  const gap = (v: number, start: number, size: number) => Math.max(start - v, 0, v - start - size);
+  let best: SlotBox | null = null;
+  let bestX = Number.POSITIVE_INFINITY;
+  let bestY = Number.POSITIVE_INFINITY;
+  for (const box of boxes) {
+    const dx = gap(x, box.left, box.width);
+    const dy = gap(y, box.top, box.height);
+    if (dx < bestX - 1 || (dx < bestX + 1 && dy < bestY)) {
+      best = box;
+      bestX = dx;
+      bestY = dy;
+    }
+  }
+  return best;
+}
+
+/** Autoscroll speed in px per frame: 0 outside the edge zones, faster nearer the edge. */
+export function edgeScrollSpeed(y: number, viewportHeight: number, zone = 96, max = 18): number {
+  const depth = y < zone ? y - zone : Math.max(0, y - (viewportHeight - zone));
+  return Math.round((Math.max(-zone, Math.min(zone, depth)) / zone) * max);
+}
 
 /**
  * Insertion index (in the array without the dragged id) for a pointer over a

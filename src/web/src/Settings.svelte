@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import { flip } from 'svelte/animate';
   import { ArrowLeft, ChevronDown, ChevronUp, Database, Pencil, Plus, Smartphone, Trash2 } from '@lucide/svelte';
   import Icon from './components/Icon.svelte';
   import IntegrationForm from './components/IntegrationForm.svelte';
   import BackupPanel from './components/BackupPanel.svelte';
   import type { IntegrationRow, IntegrationTypeMeta } from '$lib/types';
   import { moveIdBy, moveIdTo, resolveMobileOrder, withScopeOrder } from '$lib/order';
+  import { createOrderSaver, postOrder } from '$lib/order-saver';
+  import { motionMs } from '$lib/motion';
 
   let types = $state<IntegrationTypeMeta[]>([]);
   let rows = $state<IntegrationRow[]>([]);
@@ -152,6 +155,11 @@
 
   let dragIndex = $state<number | null>(null);
 
+  /** Show a new desktop order. Positions move with it: the mobile list below follows them. */
+  function setDesktopOrder(next: IntegrationRow[]) {
+    rows = next.map((r, position) => ({ ...r, position }));
+  }
+
   async function persistOrder() {
     try {
       await fetch('/api/integrations/reorder', {
@@ -173,7 +181,7 @@
     const next = [...rows];
     const [moved] = next.splice(dragIndex, 1);
     next.splice(i, 0, moved);
-    rows = next;
+    setDesktopOrder(next);
     dragIndex = i;
   }
   function onDrop() {
@@ -187,7 +195,7 @@
     if (j < 0 || j >= rows.length) return;
     const next = [...rows];
     [next[i], next[j]] = [next[j], next[i]];
-    rows = next;
+    setDesktopOrder(next);
     void persistOrder();
   }
 
@@ -200,53 +208,48 @@
   const mobileRows = $derived(resolveMobileOrder(rows));
   const hasCustomMobile = $derived(rows.some((r) => (r.mobilePosition ?? null) !== null));
 
-  async function commitMobileOrder(targetIds: number[], movedId: number) {
-    mobileError = null;
-    try {
-      const res = await fetch('/api/integrations/mobile-reorder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: targetIds }),
-      });
-      if (!res.ok) throw new Error('save failed');
-    } catch {
-      mobileError = 'Could not save the mobile order — the previous order was kept.';
+  /** Current phone order; null while phones follow the desktop. */
+  function mobileOrder(): number[] | null {
+    return hasCustomMobile ? mobileRows.map((r) => r.id) : null;
+  }
+
+  function showMobileOrder(ids: number[] | null) {
+    rows = ids === null ? rows.map((r) => ({ ...r, mobilePosition: null })) : withScopeOrder(rows, ids, true);
+  }
+
+  const mobileSaver = createOrderSaver<number[] | null>({
+    save: (ids) => postOrder(ids, true),
+    revert: (ids) => {
+      showMobileOrder(ids);
+      mobileError = 'Could not save the mobile order, so the last saved order is back. Check the connection and try again.';
       mobileAnnouncement = mobileError;
-      return;
-    }
-    rows = withScopeOrder(rows, targetIds, true);
-    const at = targetIds.indexOf(movedId);
-    const moved = rows.find((r) => r.id === movedId);
-    if (moved && at >= 0) {
-      mobileAnnouncement = `${moved.name} moved to position ${at + 1} of ${targetIds.length} in the mobile order`;
-    }
-  }
+    },
+  });
 
-  function moveMobile(row: IntegrationRow, dir: -1 | 1) {
-    const ids = mobileRows.map((r) => r.id);
-    const target = moveIdBy(ids, row.id, dir);
-    if (target.join() === ids.join()) return;
-    void commitMobileOrder(target, row.id);
-  }
-
-  function moveMobileTo(row: IntegrationRow, position1Based: number) {
-    const ids = mobileRows.map((r) => r.id);
-    const target = moveIdTo(ids, row.id, position1Based - 1);
-    if (target.join() === ids.join()) return;
-    void commitMobileOrder(target, row.id);
-  }
-
-  async function resetMobileOrder() {
+  function setMobileOrder(ids: number[] | null) {
+    const previous = mobileOrder();
     mobileError = null;
-    try {
-      const res = await fetch('/api/integrations/mobile-reset', { method: 'POST' });
-      if (!res.ok) throw new Error('reset failed');
-    } catch {
-      mobileError = 'Could not clear the mobile order — the custom order was kept.';
-      mobileAnnouncement = mobileError;
-      return;
-    }
-    rows = rows.map((r) => ({ ...r, mobilePosition: null }));
+    showMobileOrder(ids);
+    mobileSaver.push(ids, previous);
+  }
+
+  function moveMobileTo(row: IntegrationRow, target: number[]) {
+    if (target.join() === mobileRows.map((r) => r.id).join()) return;
+    setMobileOrder(target);
+    mobileAnnouncement = `${row.name} moved to position ${target.indexOf(row.id) + 1} of ${target.length} in the mobile order`;
+  }
+
+  async function moveMobile(e: MouseEvent, row: IntegrationRow, dir: -1 | 1) {
+    const button = e.currentTarget as HTMLButtonElement;
+    moveMobileTo(row, moveIdBy(mobileRows.map((r) => r.id), row.id, dir));
+    // Moving the row drops focus, and at either end the button is now disabled.
+    await tick();
+    const buttons = [...(button.closest('li')?.querySelectorAll('button') ?? [])];
+    (button.disabled ? buttons.find((b) => !b.disabled) : button)?.focus();
+  }
+
+  function resetMobileOrder() {
+    setMobileOrder(null);
     mobileAnnouncement = 'Mobile order cleared. Phones now follow the desktop order.';
   }
 </script>
@@ -334,7 +337,7 @@
       {/if}
       <ol class="mobile-list">
         {#each mobileRows as row, i (row.id)}
-          <li class="mobile-row" class:disabled-row={!row.enabled}>
+          <li class="mobile-row" class:disabled-row={!row.enabled} animate:flip={{ duration: motionMs(220) }}>
             <span class="mobile-rank" aria-hidden="true">{i + 1}</span>
             <span class="mobile-names">
               <strong title={row.name}>{row.name}</strong>
@@ -345,7 +348,7 @@
               id={`mobile-pos-${row.id}`}
               class="mobile-pos-select"
               value={i + 1}
-              onchange={(e) => moveMobileTo(row, Number(e.currentTarget.value))}
+              onchange={(e) => moveMobileTo(row, moveIdTo(mobileRows.map((r) => r.id), row.id, Number(e.currentTarget.value) - 1))}
             >
               {#each mobileRows as _candidate, pos}
                 <option value={pos + 1}>{pos + 1}</option>
@@ -354,7 +357,7 @@
             <button
               type="button"
               class="btn-icon mobile-btn"
-              onclick={() => moveMobile(row, -1)}
+              onclick={(e) => moveMobile(e, row, -1)}
               disabled={i === 0}
               aria-label={`Move ${row.name} up in mobile order`}
               title={`Move ${row.name} up`}
@@ -364,7 +367,7 @@
             <button
               type="button"
               class="btn-icon mobile-btn"
-              onclick={() => moveMobile(row, 1)}
+              onclick={(e) => moveMobile(e, row, 1)}
               disabled={i === mobileRows.length - 1}
               aria-label={`Move ${row.name} down in mobile order`}
               title={`Move ${row.name} down`}

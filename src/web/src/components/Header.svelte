@@ -430,17 +430,18 @@
 {/if}
 
 <style>
-  /* On phones the quick theme picker lives in the Customize modal instead. */
-  @media (max-width: 720px) {
-    .quick-theme {
-      display: none;
-    }
-  }
-
   .quick-theme {
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  /* On phones the quick theme picker lives in the Customize modal instead.
+     Must come after the base rule: same specificity, so the later one wins. */
+  @media (max-width: 720px) {
+    .quick-theme {
+      display: none;
+    }
   }
 
   .mode-toggle {
@@ -475,9 +476,9 @@
   }
 
   .iconbtn[aria-pressed='true'] {
-    background: var(--accent);
+    background: var(--accent-soft);
     border-color: var(--accent);
-    color: #fff;
+    color: var(--accent-ink);
   }
 
   .iconbtn:disabled {
