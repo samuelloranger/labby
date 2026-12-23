@@ -1,4 +1,8 @@
-import type { HomeAssistantEntity, HomeAssistantPayload } from '../types';
+import type {
+  HomeAssistantEntity,
+  HomeAssistantEntityListPayload,
+  HomeAssistantPayload,
+} from '../types';
 import { normalizeBase, soft, TIMEOUT_MS } from './http';
 
 export type HomeAssistantConfig = {
@@ -78,6 +82,37 @@ function stateString(value: unknown): string {
   return 'unknown';
 }
 
+// Shared config resolution for the read, list, and service-call flows.
+// Config records are arbitrary JSON, so non-string url/token degrade to
+// "not configured", never throw outside soft().
+function resolveConfig(
+  config: HomeAssistantConfig,
+): { base: string; token: string } | { error: string } {
+  const rawBase = normalizeBase(config.url);
+  if (!rawBase) return { error: 'Home Assistant URL not configured' };
+  const token = (typeof config.token === 'string' ? config.token.trim() : '') || null;
+  if (!token) return { error: 'Home Assistant token not configured' };
+  const base = validatedBase(rawBase);
+  if (!base) return { error: 'Home Assistant URL is invalid' };
+  return { base, token };
+}
+
+// Parse one HA state object defensively; raw attributes beyond the fields
+// below are dropped, never forwarded.
+function parseEntity(raw: Record<string, unknown>, fallbackId: string): HomeAssistantEntity {
+  const resolvedId = str(raw.entity_id) ?? fallbackId;
+  const attributes = record(raw.attributes) ?? {};
+  const deviceClass = str(attributes.device_class);
+  return {
+    entityId: resolvedId,
+    name: str(attributes.friendly_name) ?? resolvedId,
+    state: stateString(raw.state),
+    unit: str(attributes.unit_of_measurement),
+    domain: domainOf(resolvedId),
+    ...(deviceClass ? { deviceClass } : {}),
+  };
+}
+
 async function fetchEntity(
   base: string,
   token: string,
@@ -101,18 +136,7 @@ async function fetchEntity(
   }
   const raw = record(body);
   if (!raw) throw new Error('Home Assistant returned an invalid response');
-
-  const resolvedId = str(raw.entity_id) ?? entityId;
-  const attributes = record(raw.attributes) ?? {};
-  const deviceClass = str(attributes.device_class);
-  return {
-    entityId: resolvedId,
-    name: str(attributes.friendly_name) ?? resolvedId,
-    state: stateString(raw.state),
-    unit: str(attributes.unit_of_measurement),
-    domain: domainOf(resolvedId),
-    ...(deviceClass ? { deviceClass } : {}),
-  };
+  return parseEntity(raw, entityId);
 }
 
 function resolveWanted(ids: string[], max: unknown): string[] {
@@ -126,12 +150,9 @@ function resolveWanted(ids: string[], max: unknown): string[] {
 export async function getHomeAssistantEntities(
   config: HomeAssistantConfig,
 ): Promise<HomeAssistantPayload | { error: string }> {
-  const rawBase = normalizeBase(config.url);
-  if (!rawBase) return { error: 'Home Assistant URL not configured' };
-  const token = (typeof config.token === 'string' ? config.token.trim() : '') || null;
-  if (!token) return { error: 'Home Assistant token not configured' };
-  const base = validatedBase(rawBase);
-  if (!base) return { error: 'Home Assistant URL is invalid' };
+  const resolved = resolveConfig(config);
+  if ('error' in resolved) return resolved;
+  const { base, token } = resolved;
 
   const ids = entityIds(config);
   if (ids.length === 0) return { entities: [] };
@@ -159,4 +180,128 @@ export async function getHomeAssistantEntities(
     }
     return { entities };
   });
+}
+
+// GET /api/states — every entity HA knows, sanitized to the shared entity
+// shape (no raw attributes dump, no token) and sorted domain, then name, so
+// the Manage Services picker groups devices sensibly.
+export async function listHomeAssistantEntities(
+  config: HomeAssistantConfig,
+): Promise<HomeAssistantEntityListPayload | { error: string }> {
+  const resolved = resolveConfig(config);
+  if ('error' in resolved) return resolved;
+  const { base, token } = resolved;
+
+  return soft('Home Assistant', async () => {
+    const res = await fetch(`${base}/api/states`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (res.status === 401 || res.status === 403) {
+      throw new TokenRejectedError(`Home Assistant rejected the token (${res.status})`);
+    }
+    if (!res.ok) throw new Error(`Home Assistant error: ${res.status}`);
+
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      throw new Error('Home Assistant returned an invalid response');
+    }
+    if (!Array.isArray(body)) throw new Error('Home Assistant returned an invalid response');
+
+    const seen = new Set<string>();
+    const entities: HomeAssistantEntity[] = [];
+    for (const entry of body) {
+      const raw = record(entry);
+      const entityId = raw ? str(raw.entity_id) : null;
+      if (!raw || !entityId || seen.has(entityId)) continue;
+      seen.add(entityId);
+      entities.push(parseEntity(raw, entityId));
+    }
+    entities.sort(
+      (a, b) =>
+        a.domain.localeCompare(b.domain) ||
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
+    );
+    return { entities, count: entities.length };
+  });
+}
+
+export type HomeAssistantActionName = 'turn_on' | 'turn_off' | 'toggle' | 'activate';
+
+// Domains that accept turn_on/turn_off (service {domain}.turn_on/.turn_off),
+// the scene/script activate pair ({domain}.turn_on), and cover toggle.
+const TURN_DOMAINS = new Set(['light', 'switch', 'fan', 'input_boolean', 'automation']);
+const ACTIVATE_DOMAINS = new Set(['scene', 'script']);
+const ACTION_NAMES = new Set<string>(['turn_on', 'turn_off', 'toggle', 'activate']);
+
+// HA entity_ids are "<domain>.<object_id>", lowercase. Anything else (no dot,
+// uppercase, path separators, padding tricks) never reaches the URL path.
+const ENTITY_ID_RE = /^[a-z][a-z0-9_]*\.[a-z0-9_]+$/;
+
+// POST /api/services/{domain}/{service} with { entity_id } — the only write
+// path in this integration, allowlisted per domain and action. The domain is
+// derived from the entity_id itself, never trusted from the caller.
+export async function callHomeAssistantService(
+  config: HomeAssistantConfig,
+  entityIdRaw: unknown,
+  actionRaw: unknown,
+): Promise<{ ok: true } | { error: string }> {
+  const resolved = resolveConfig(config);
+  if ('error' in resolved) return resolved;
+  const { base, token } = resolved;
+
+  const entityId = typeof entityIdRaw === 'string' ? entityIdRaw.trim() : '';
+  if (!ENTITY_ID_RE.test(entityId)) {
+    return { error: 'Home Assistant: invalid entity_id' };
+  }
+  const action = typeof actionRaw === 'string' ? actionRaw : '';
+  if (!ACTION_NAMES.has(action)) {
+    return { error: 'Home Assistant: unknown action' };
+  }
+
+  const domain = domainOf(entityId);
+  let service: string;
+  if (action === 'turn_on' || action === 'turn_off') {
+    if (!TURN_DOMAINS.has(domain)) {
+      return { error: `Home Assistant: ${action} is not supported for ${domain} entities` };
+    }
+    service = action;
+  } else if (action === 'activate') {
+    if (!ACTIVATE_DOMAINS.has(domain)) {
+      return { error: `Home Assistant: activate is not supported for ${domain} entities` };
+    }
+    service = 'turn_on';
+  } else {
+    if (domain !== 'cover') {
+      return { error: `Home Assistant: toggle is not supported for ${domain} entities` };
+    }
+    service = 'toggle';
+  }
+
+  try {
+    const res = await fetch(`${base}/api/services/${domain}/${service}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ entity_id: entityId }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (res.status === 401 || res.status === 403) {
+      return { error: `Home Assistant rejected the token (${res.status})` };
+    }
+    if (!res.ok) return { error: `Home Assistant service call failed: ${res.status}` };
+    return { ok: true };
+  } catch (err) {
+    return {
+      error:
+        err instanceof Error
+          ? `Home Assistant service call failed: ${err.message}`
+          : 'Home Assistant service call failed',
+    };
+  }
 }

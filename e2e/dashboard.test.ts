@@ -431,6 +431,169 @@ e2e('Seerr Approve shows only on pending rows, and never when canApprove is fals
   await page.close();
 });
 
+e2e('Home Assistant widget renders controls only for controllable domains and surfaces action failures', async () => {
+  const page = await browser.newPage();
+  const payload = {
+    entities: [
+      { entityId: 'light.salon', name: 'Salon', state: 'off', unit: null, domain: 'light' },
+      {
+        entityId: 'sensor.temperature',
+        name: 'Température',
+        state: '21.4',
+        unit: '°C',
+        domain: 'sensor',
+        deviceClass: 'temperature',
+      },
+      { entityId: 'switch.laveuse', name: 'Laveuse', state: 'on', unit: null, domain: 'switch' },
+      { entityId: 'scene.movie_night', name: 'Soirée cinéma', state: '2026-12-22T18:00:00', unit: null, domain: 'scene' },
+      { entityId: 'light.gone', name: 'light.gone', state: 'unavailable', unit: null, domain: 'light' },
+    ],
+  };
+  const actionPosts: Array<{ action: string; args: unknown }> = [];
+  let failActions = false;
+
+  await page.route('**/api/integrations', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([
+        { id: 97, name: 'Maison', type: 'homeassistant', config: { max: 10 }, enabled: true, refreshSeconds: 20, position: 0 },
+      ]),
+    }),
+  );
+  await page.route('**/api/integrations/97/data', (route) =>
+    route.fulfill({ contentType: 'application/json', body: JSON.stringify(payload) }),
+  );
+  await page.route('**/api/integrations/97/action/*', async (route) => {
+    const action = route.request().url().split('/').pop() ?? '';
+    actionPosts.push({ action, args: JSON.parse(route.request().postData() || '{}').args });
+    if (failActions) {
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Home Assistant rejected the token (401)' }),
+      });
+      return;
+    }
+    const entityId = (JSON.parse(route.request().postData() || '{}').args as string[])[0];
+    const entity = payload.entities.find((e) => e.entityId === entityId);
+    if (entity && action === 'turn_on') entity.state = 'on';
+    if (entity && action === 'turn_off') entity.state = 'off';
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
+
+  await page.goto(BASE, { waitUntil: 'load' });
+  const card = page.locator('.card', { hasText: 'Maison' }).first();
+  await card.getByText('Salon', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+
+  // Controls by domain: turn-on for the off light, turn-off for the on
+  // switch, Activate for the scene; none for the sensor or unavailable rows.
+  const turnOnSalon = card.getByRole('button', { name: 'Turn on Salon' });
+  expect(await turnOnSalon.count()).toBe(1);
+  expect(await card.getByRole('button', { name: 'Turn off Laveuse' }).count()).toBe(1);
+  expect(await card.getByRole('button', { name: 'Activate Soirée cinéma' }).count()).toBe(1);
+  expect(await card.locator('.row', { hasText: 'Température' }).getByRole('button').count()).toBe(0);
+  expect(await card.locator('.row', { hasText: 'light.gone' }).getByRole('button').count()).toBe(0);
+
+  // Successful action posts the entity id; after reload the flipped live
+  // state renders the opposite control.
+  await turnOnSalon.click();
+  for (let i = 0; i < 50 && actionPosts.length === 0; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  expect(actionPosts).toEqual([{ action: 'turn_on', args: ['light.salon'] }]);
+  payload.entities[0].state = 'on';
+  await page.reload({ waitUntil: 'load' });
+  await card.getByText('Salon', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+  expect(await card.getByRole('button', { name: 'Turn off Salon' }).count()).toBe(1);
+
+  // Failed action: error surfaces in the card, last good data stays.
+  failActions = true;
+  await card.getByRole('button', { name: 'Turn off Salon' }).click();
+  const alert = card.getByRole('alert');
+  await alert.waitFor({ state: 'visible', timeout: 10_000 });
+  expect(await alert.innerText()).toContain('Home Assistant rejected the token (401)');
+  expect(await card.getByText('Salon', { exact: true }).isVisible()).toBe(true);
+  expect(await card.getByRole('button', { name: 'Turn off Salon' }).isEnabled()).toBe(true);
+  await page.close();
+});
+
+e2eLocalOnly('Home Assistant picker loads entities and saves the selection into config entities', async () => {
+  const page = await browser.newPage();
+  const name = 'HA Picker E2E';
+  let pickerBody: any = null;
+  await page.route('**/api/integrations/homeassistant/entities', async (route) => {
+    pickerBody = JSON.parse(route.request().postData() || '{}');
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        count: 3,
+        entities: [
+          { entityId: 'light.salon', name: 'Salon', state: 'off', unit: null, domain: 'light' },
+          {
+            entityId: 'sensor.temperature',
+            name: 'Température',
+            state: '21.4',
+            unit: '°C',
+            domain: 'sensor',
+            deviceClass: 'temperature',
+          },
+          { entityId: 'switch.laveuse', name: 'Laveuse', state: 'on', unit: null, domain: 'switch' },
+        ],
+      }),
+    });
+  });
+  try {
+    await page.goto(`${BASE}/#settings`, { waitUntil: 'load' });
+    await page.locator('.type-pick', { hasText: 'Home Assistant' }).first().click();
+    const dialog = page.locator('dialog[open]');
+    await dialog.waitFor({ state: 'visible', timeout: 5_000 });
+    await dialog.locator('#int-name').fill(name);
+    await dialog.locator('#f-url').fill('http://127.0.0.1:18123');
+    await dialog.locator('#f-token').fill('e2e-picker-token');
+
+    await dialog.getByRole('button', { name: /Load devices from Home Assistant/ }).click();
+    await dialog.locator('.ha-entity-row', { hasText: 'light.salon' }).waitFor({
+      state: 'visible',
+      timeout: 10_000,
+    });
+    expect(await dialog.locator('.ha-entity-row').count()).toBe(3);
+    expect(pickerBody).toEqual({ url: 'http://127.0.0.1:18123', token: 'e2e-picker-token' });
+
+    // Search narrows the list; clearing restores it.
+    await dialog.locator('#ha-search').fill('laveuse');
+    expect(await dialog.locator('.ha-entity-row').count()).toBe(1);
+    await dialog.locator('#ha-search').fill('');
+
+    // Checking rows adds entity_ids to the same list the chips edit.
+    await dialog.locator('.ha-entity-row', { hasText: 'light.salon' }).locator('input[type="checkbox"]').check();
+    await dialog.locator('.ha-entity-row', { hasText: 'switch.laveuse' }).locator('input[type="checkbox"]').check();
+    expect(await dialog.locator('.tag', { hasText: 'light.salon' }).count()).toBe(1);
+    expect(await dialog.locator('.tag', { hasText: 'switch.laveuse' }).count()).toBe(1);
+
+    const saveRequest = page.waitForRequest(
+      (req) => req.url().endsWith('/api/integrations') && req.method() === 'POST',
+      { timeout: 10_000 },
+    );
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    const payload = (await saveRequest).postDataJSON() as {
+      type: string;
+      config: Record<string, unknown>;
+    };
+    expect(payload.type).toBe('homeassistant');
+    expect(payload.config.entities).toEqual(['light.salon', 'switch.laveuse']);
+    await dialog.waitFor({ state: 'detached', timeout: 10_000 });
+  } finally {
+    await page.close();
+    const rows = (await (await fetch(`${BASE}/api/integrations`)).json()) as Array<{
+      id: number;
+      name: string;
+    }>;
+    for (const row of rows.filter((r) => r.name === name)) {
+      await fetch(`${BASE}/api/integrations/${row.id}`, { method: 'DELETE' });
+    }
+  }
+}, 30_000);
+
 e2eLocalOnly('Settings form renders Allow quick approve unchecked by default and saves it checked', async () => {
   const page = await browser.newPage();
   const name = 'Seerr Form E2E';

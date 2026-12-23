@@ -119,7 +119,7 @@ Each enabled integration renders as a dashboard widget. You can add multiple int
 | [Bookmarks](#built-in-integrations) | `bookmarks` | Links with title, URL, and optional icon |
 | [Reddit](https://www.reddit.com/) | `reddit` | Subreddits to merge into one feed |
 | [Hacker News](https://news.ycombinator.com/) | `hackernews` | No config |
-| [Home Assistant](https://www.home-assistant.io/) | `homeassistant` | URL, long-lived access token, entity IDs (read-only) |
+| [Home Assistant](https://www.home-assistant.io/) | `homeassistant` | URL, long-lived access token, entity IDs picked from Home Assistant |
 
 Jellyfin and Plex cards show active sessions plus a scrollable **Recently added** strip of movies and TV episodes. Posters are served through Labby so media server credentials stay on the server. The strip uses the same integration settings; no extra configuration is needed.
 
@@ -165,3 +165,9 @@ Quick approve is opt-in. Leave **Allow quick approve** off (the default) and the
 Add **SiteWatcher** from Manage Services and enter the base URL of a published SiteWatcher status page — no credentials needed, e.g. `https://monitoring.example.com/demo`. Labby appends `/data` itself; pasting the full `…/data` URL also works as the base (Labby strips the `/data` suffix). Any `?days=` in a pasted URL is ignored — set the Window field (1, 7, or 30 days) instead; those are the only values a status page accepts.
 
 The card shows overall availability (`success_percent`), check/sample counts, and each published domain's current availability with its own success percentage for the window. It refreshes every minute by default. Missing or `unknown` values render as `—`/`Unknown` instead of failing the card.
+
+### Home Assistant
+
+Add **Home Assistant** from Manage Services, enter the base URL (e.g. `http://homeassistant.local:8123`) and a [long-lived access token](https://www.home-assistant.io/docs/authentication/#long-lived-access-tokens) from your Home Assistant profile — Labby sends it as a Bearer token server-side and never returns it to the browser. Click **Load devices from Home Assistant** to pull the entity list (`GET /api/states`), then search/filter by domain and tick the entities to show; manually typed entity IDs still work, and when editing a saved integration the picker reuses the stored token (the token field stays blank). The card shows each selected entity's live state and refreshes every 20 seconds by default.
+
+Basic controls are built in for controllable domains: `light`, `switch`, `fan`, `input_boolean` and `automation` entities get a Turn on/Turn off switch, `scene` and `script` entities get an Activate button, and `cover` entities get a Toggle button. Everything else (sensors, binary sensors, people, unknown/unavailable entities) stays read-only. Actions call Home Assistant's service endpoints server-side (`POST /api/services/<domain>/<service>`); the domain/action allowlist is enforced server-side, so a sensor can never be called as a switch.

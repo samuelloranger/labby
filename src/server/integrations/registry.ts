@@ -7,7 +7,11 @@ import { type CalendarConfig, getCalendarEvents } from './calendar';
 import { containerAction, containerLogs, type DockerConfig, listContainers } from './docker-client';
 import { type EmbyConfig, getEmbySessions } from './emby';
 import { getHackerNews, type HNConfig } from './hackernews';
-import { getHomeAssistantEntities, type HomeAssistantConfig } from './homeassistant';
+import {
+  callHomeAssistantService,
+  getHomeAssistantEntities,
+  type HomeAssistantConfig,
+} from './homeassistant';
 import { getJellyfinRecent, getJellyfinSessions, type JellyfinConfig } from './jellyfin';
 import { checkSites, type MonitorConfig } from './monitor';
 import { getOpenWeather, type WeatherConfig } from './openweather';
@@ -349,6 +353,16 @@ export const INTEGRATIONS: Record<IntegrationType, IntegrationDef> = {
       MAX_FIELD,
     ],
     fetch: (c) => getHomeAssistantEntities(c as HomeAssistantConfig),
+    actions: {
+      turn_on: (c, entityId) =>
+        callHomeAssistantService(c as HomeAssistantConfig, entityId, 'turn_on'),
+      turn_off: (c, entityId) =>
+        callHomeAssistantService(c as HomeAssistantConfig, entityId, 'turn_off'),
+      toggle: (c, entityId) =>
+        callHomeAssistantService(c as HomeAssistantConfig, entityId, 'toggle'),
+      activate: (c, entityId) =>
+        callHomeAssistantService(c as HomeAssistantConfig, entityId, 'activate'),
+    },
   },
   bookmarks: {
     label: 'Bookmarks',

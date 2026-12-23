@@ -390,6 +390,167 @@ test('action route rejects non-array args', async () => {
   }
 });
 
+test('POST /api/integrations/homeassistant/entities lists devices for new and existing rows', async () => {
+  const originalFetch = globalThis.fetch;
+  const seenAuth: Array<string | null> = [];
+  const seenUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    seenUrls.push(String(input));
+    seenAuth.push(new Headers(init?.headers).get('Authorization'));
+    return Response.json([
+      {
+        entity_id: 'sensor.temperature',
+        state: '21.4',
+        attributes: {
+          friendly_name: 'Température',
+          unit_of_measurement: '°C',
+          device_class: 'temperature',
+        },
+      },
+      { entity_id: 'light.salon', state: 'on', attributes: { friendly_name: 'Salon' } },
+    ]);
+  }) as typeof fetch;
+
+  const row = createIntegration({
+    name: '__test_ha_picker__',
+    type: 'homeassistant',
+    config: { url: 'http://ha.test:8123', token: 'stored-secret-token', entities: ['light.salon'] },
+    enabled: false,
+    refreshSeconds: 20,
+  });
+  const other = createIntegration({
+    name: '__test_ha_picker_other__',
+    type: 'monitor',
+    config: { sites: [] },
+    enabled: false,
+    refreshSeconds: 30,
+  });
+
+  const postEntities = (body: unknown) =>
+    app.request('/api/integrations/homeassistant/entities', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  try {
+    // New integration: url + token from the request body.
+    const fresh = await postEntities({ url: 'http://ha.test:8123/', token: 'picker-token' });
+    expect(fresh.status).toBe(200);
+    const freshBody = (await fresh.json()) as any;
+    expect(freshBody.count).toBe(2);
+    expect(freshBody.entities.map((e: any) => e.entityId)).toEqual([
+      'light.salon',
+      'sensor.temperature',
+    ]);
+    expect(seenAuth).toEqual(['Bearer picker-token']);
+    expect(JSON.stringify(freshBody)).not.toContain('picker-token');
+
+    // Edit existing row: no token in the body — the stored token is used
+    // server-side and never returned.
+    seenAuth.length = 0;
+    seenUrls.length = 0;
+    const edit = await postEntities({ id: row.id });
+    expect(edit.status).toBe(200);
+    const editBody = (await edit.json()) as any;
+    expect(seenAuth).toEqual(['Bearer stored-secret-token']);
+    expect(JSON.stringify(editBody)).not.toContain('stored-secret-token');
+
+    // A different URL in the body must not redirect the stored token: the
+    // stored URL wins and the upstream call goes to the stored host.
+    seenUrls.length = 0;
+    const redirected = await postEntities({ id: row.id, url: 'http://evil.test:8123' });
+    expect(redirected.status).toBe(200);
+    expect(seenUrls).toEqual(['http://ha.test:8123/api/states']);
+
+    // Unknown id and wrong-type row are both 404.
+    expect((await postEntities({ id: 999999 })).status).toBe(404);
+    expect((await postEntities({ id: other.id })).status).toBe(404);
+
+    // Invalid URL (no id) is a 400 before any upstream call.
+    expect((await postEntities({ url: 'ftp://ha.test', token: 'picker-token' })).status).toBe(400);
+  } finally {
+    globalThis.fetch = originalFetch;
+    deleteIntegration(row.id);
+    deleteIntegration(other.id);
+  }
+});
+
+test('POST /api/integrations/homeassistant/entities surfaces upstream token rejection as 502', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response('Unauthorized', { status: 401 })) as unknown as typeof fetch;
+  try {
+    const res = await app.request('/api/integrations/homeassistant/entities', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'http://ha.test:8123', token: 'picker-token' }),
+    });
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as any;
+    expect(body.error).toBe('Home Assistant rejected the token (401)');
+    expect(JSON.stringify(body)).not.toContain('picker-token');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Home Assistant actions route through the service call and refresh', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; method?: string; body?: string }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({
+      url: String(input),
+      method: init?.method,
+      body: init?.body as string | undefined,
+    });
+    if (String(input).includes('/api/services/')) return Response.json([]);
+    return Response.json({
+      entity_id: 'light.salon',
+      state: 'on',
+      attributes: { friendly_name: 'Salon' },
+    });
+  }) as typeof fetch;
+
+  const row = createIntegration({
+    name: '__test_ha_action__',
+    type: 'homeassistant',
+    config: { url: 'http://ha.test:8123', token: 'stored-secret-token', entities: ['light.salon'] },
+    enabled: false,
+    refreshSeconds: 20,
+  });
+  const postAction = (action: string, args: unknown[]) =>
+    app.request(`/api/integrations/${row.id}/action/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ args }),
+    });
+
+  try {
+    const ok = await postAction('turn_on', ['light.salon']);
+    expect(ok.status).toBe(200);
+    expect(
+      calls.some(
+        (c) => c.url === 'http://ha.test:8123/api/services/light/turn_on' && c.method === 'POST',
+      ),
+    ).toBe(true);
+    expect(calls.find((c) => c.url.includes('/api/services/'))?.body).toBe(
+      JSON.stringify({ entity_id: 'light.salon' }),
+    );
+
+    // Disallowed domain: client error surfaces as 502 from the route.
+    const denied = await postAction('turn_on', ['sensor.temperature']);
+    expect(denied.status).toBe(502);
+    expect(((await denied.json()) as any).error).toContain('not supported for sensor');
+
+    // Unknown action name is refused by the route itself.
+    expect((await postAction('explode', ['light.salon'])).status).toBe(400);
+  } finally {
+    globalThis.fetch = originalFetch;
+    deleteIntegration(row.id);
+  }
+});
+
 test('integration create/update/restore reject bad refreshSeconds, types and malformed JSON', async () => {
   cleanup();
   const base = { name: TEST_NAME, type: 'radarr', config: {}, enabled: true };

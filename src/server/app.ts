@@ -36,6 +36,7 @@ import {
 } from './integrations/docker-client';
 import { type EmbyConfig, getEmbyImage } from './integrations/emby';
 import { resolveFavicon } from './integrations/favicon';
+import { type HomeAssistantConfig, listHomeAssistantEntities } from './integrations/homeassistant';
 import { getJellyfinImage, type JellyfinConfig } from './integrations/jellyfin';
 import { getPlexImage, type PlexConfig } from './integrations/plex';
 import { INTEGRATIONS, type IntegrationType, integrationTypes } from './integrations/registry';
@@ -177,6 +178,45 @@ app.get('/api/integrations/:id/data', async (c) => {
   const def = INTEGRATIONS[row.type as IntegrationType];
   if (!def) return c.json({ error: `Unknown integration type: ${row.type}` }, 400);
   return c.json(await def.fetch(row.config));
+});
+
+// Entity picker source for the Home Assistant form: lists HA entities for a
+// not-yet-saved integration ({ url, token } in the body) or for an existing
+// row ({ id }), where the token field is blank by design (secrets are never
+// returned to the browser) and the stored token is used server-side. The
+// stored token is only ever sent to the stored URL: a different URL in the
+// body falls back to the stored one, so a changed URL field cannot redirect
+// the saved credential at another host. The token itself is never returned.
+app.post('/api/integrations/homeassistant/entities', async (c) => {
+  const body = (await c.req
+    .json<{ url?: unknown; token?: unknown; id?: unknown }>()
+    .catch(() => null)) as { url?: unknown; token?: unknown; id?: unknown } | null;
+  if (!body || typeof body !== 'object') return c.json({ error: 'Invalid request' }, 400);
+
+  let url = typeof body.url === 'string' ? body.url : '';
+  let token = typeof body.token === 'string' ? body.token : '';
+
+  if (body.id !== undefined && body.id !== null && body.id !== '') {
+    const id = Number(body.id);
+    const row = Number.isInteger(id) ? getIntegration(id) : null;
+    if (row?.type !== 'homeassistant') {
+      return c.json({ error: 'Home Assistant integration not found' }, 404);
+    }
+    const stored = row.config as HomeAssistantConfig;
+    const storedUrl = typeof stored.url === 'string' ? stored.url : '';
+    const sameUrl = (a: string, b: string) =>
+      a.trim().replace(/\/$/, '') === b.trim().replace(/\/$/, '');
+    if (!url.trim()) url = storedUrl;
+    else if (storedUrl && !sameUrl(url, storedUrl)) url = storedUrl;
+    if (!token.trim()) token = typeof stored.token === 'string' ? stored.token : '';
+  }
+
+  const result = await listHomeAssistantEntities({ url, token });
+  if ('error' in result) {
+    const status = /not configured|is invalid/.test(result.error) ? 400 : 502;
+    return c.json(result, status);
+  }
+  return c.json(result);
 });
 
 app.post('/api/integrations/:id/action/:action', async (c) => {

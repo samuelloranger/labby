@@ -35,6 +35,7 @@ const TYPES_WITH_ACTIONS: IntegrationType[] = [
   'adguard',
   'speedtest',
   'seerr',
+  'homeassistant',
 ];
 
 const TYPES_WITHOUT_ACTIONS: IntegrationType[] = ALL_TYPES.filter(
@@ -116,6 +117,13 @@ describe('INTEGRATIONS registry', () => {
     expect(typeof actions).toBe('object');
     expect(actions).not.toBeNull();
     expect(typeof actions!.run).toBe('function');
+  });
+
+  it('homeassistant has actions: turn_on, turn_off, toggle, activate', () => {
+    const actions = INTEGRATIONS.homeassistant.actions;
+    for (const name of ['turn_on', 'turn_off', 'toggle', 'activate'] as const) {
+      expect(typeof actions?.[name]).toBe('function');
+    }
   });
 
   it('seerr has action: approve and an allowApprove boolean field', () => {

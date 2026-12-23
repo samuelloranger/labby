@@ -348,6 +348,13 @@ export type HomeAssistantPayload = {
   entities: HomeAssistantEntity[];
 };
 
+// Sanitized entity list for the Manage Services picker (GET /api/states).
+// Not a ChannelPayload: it is a one-shot response, never pushed over SSE.
+export type HomeAssistantEntityListPayload = {
+  entities: HomeAssistantEntity[];
+  count: number;
+};
+
 export type Channel = string;
 
 export type IntegrationConfig = Record<string, unknown>;

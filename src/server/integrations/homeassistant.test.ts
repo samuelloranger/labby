@@ -1,5 +1,9 @@
 import { describe, expect, mock, test } from 'bun:test';
-import { getHomeAssistantEntities } from './homeassistant';
+import {
+  callHomeAssistantService,
+  getHomeAssistantEntities,
+  listHomeAssistantEntities,
+} from './homeassistant';
 
 const TOKEN = 'secret-long-lived-token';
 
@@ -379,6 +383,258 @@ describe('Home Assistant client', () => {
       ]);
     } finally {
       restore();
+    }
+  });
+
+  test('list maps, sanitizes, dedupes and sorts by domain then name', async () => {
+    const { calls, restore } = stubFetch(async () =>
+      Response.json([
+        {
+          entity_id: 'sensor.temperature',
+          state: '21.4',
+          attributes: {
+            friendly_name: 'Température',
+            unit_of_measurement: '°C',
+            device_class: 'temperature',
+            access_token: 'should-not-leak',
+          },
+        },
+        {
+          entity_id: 'light.salon',
+          state: 'on',
+          attributes: { friendly_name: 'Salon' },
+        },
+        { entity_id: 'light.kitchen', state: 'off', attributes: {} },
+        {
+          entity_id: 'light.salon',
+          state: 'off',
+          attributes: { friendly_name: 'Duplicate' },
+        },
+        { state: 'on', attributes: { friendly_name: 'No id' } },
+        'not-an-object',
+      ]),
+    );
+    try {
+      const result = await listHomeAssistantEntities({
+        url: 'http://ha.test:8123',
+        token: TOKEN,
+      });
+      expect(result).toEqual({
+        count: 3,
+        entities: [
+          {
+            entityId: 'light.kitchen',
+            name: 'light.kitchen',
+            state: 'off',
+            unit: null,
+            domain: 'light',
+          },
+          { entityId: 'light.salon', name: 'Salon', state: 'on', unit: null, domain: 'light' },
+          {
+            entityId: 'sensor.temperature',
+            name: 'Température',
+            state: '21.4',
+            unit: '°C',
+            domain: 'sensor',
+            deviceClass: 'temperature',
+          },
+        ],
+      });
+      expect(calls.map((c) => c.url)).toEqual(['http://ha.test:8123/api/states']);
+      const headers = calls[0].init?.headers as Record<string, string>;
+      expect(headers.Authorization).toBe(`Bearer ${TOKEN}`);
+      expect(JSON.stringify(result)).not.toContain(TOKEN);
+      expect(JSON.stringify(result)).not.toContain('should-not-leak');
+    } finally {
+      restore();
+    }
+  });
+
+  test('list rejects bad config and surfaces upstream failures without the token', async () => {
+    const cases: Array<{
+      handler: () => Promise<Response>;
+      url?: string;
+      token?: string;
+      error: string;
+    }> = [
+      {
+        handler: async () => Response.json({ oops: true }),
+        error: 'Home Assistant returned an invalid response',
+      },
+      {
+        handler: async () =>
+          new Response('not json', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        error: 'Home Assistant returned an invalid response',
+      },
+      {
+        handler: async () => new Response('Unauthorized', { status: 401 }),
+        error: 'Home Assistant rejected the token (401)',
+      },
+      {
+        handler: async () => new Response('Forbidden', { status: 403 }),
+        error: 'Home Assistant rejected the token (403)',
+      },
+      {
+        handler: async () => new Response('boom', { status: 500 }),
+        error: 'Home Assistant error: 500',
+      },
+      {
+        handler: async () => {
+          throw new Error('connection refused');
+        },
+        error: 'connection refused',
+      },
+    ];
+    for (const { handler, error } of cases) {
+      const { restore } = stubFetch(handler);
+      try {
+        const result = await listHomeAssistantEntities({
+          url: 'http://ha.test:8123',
+          token: TOKEN,
+        });
+        expect(result).toEqual({ error });
+        expect(JSON.stringify(result)).not.toContain(TOKEN);
+      } finally {
+        restore();
+      }
+    }
+    const { calls, restore } = stubFetch(async () => Response.json([]));
+    try {
+      expect(await listHomeAssistantEntities({ url: 'ftp://ha.test', token: TOKEN })).toEqual({
+        error: 'Home Assistant URL is invalid',
+      });
+      expect(await listHomeAssistantEntities({ url: 'http://ha.test:8123' })).toEqual({
+        error: 'Home Assistant token not configured',
+      });
+      expect(calls).toHaveLength(0);
+    } finally {
+      restore();
+    }
+  });
+
+  test('service calls map actions to HA services per domain', async () => {
+    const cases: Array<{ entityId: string; action: string; path: string }> = [
+      { entityId: 'light.salon', action: 'turn_on', path: '/api/services/light/turn_on' },
+      { entityId: 'switch.laveuse', action: 'turn_off', path: '/api/services/switch/turn_off' },
+      { entityId: 'fan.plafond', action: 'turn_on', path: '/api/services/fan/turn_on' },
+      {
+        entityId: 'input_boolean.guest_mode',
+        action: 'turn_off',
+        path: '/api/services/input_boolean/turn_off',
+      },
+      {
+        entityId: 'automation.morning',
+        action: 'turn_on',
+        path: '/api/services/automation/turn_on',
+      },
+      { entityId: 'scene.movie_night', action: 'activate', path: '/api/services/scene/turn_on' },
+      { entityId: 'script.cleaning', action: 'activate', path: '/api/services/script/turn_on' },
+      { entityId: 'cover.volet', action: 'toggle', path: '/api/services/cover/toggle' },
+    ];
+    for (const { entityId, action, path } of cases) {
+      const { calls, restore } = stubFetch(async () => Response.json([]));
+      try {
+        const result = await callHomeAssistantService(
+          { url: 'http://ha.test:8123/', token: TOKEN },
+          entityId,
+          action,
+        );
+        expect(result).toEqual({ ok: true });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].url).toBe(`http://ha.test:8123${path}`);
+        expect(calls[0].init?.method).toBe('POST');
+        expect(JSON.parse(String(calls[0].init?.body))).toEqual({ entity_id: entityId });
+        const headers = calls[0].init?.headers as Record<string, string>;
+        expect(headers.Authorization).toBe(`Bearer ${TOKEN}`);
+        expect(headers['Content-Type']).toBe('application/json');
+        expect(JSON.stringify(result)).not.toContain(TOKEN);
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  test('service calls reject disallowed domains, actions and entity ids without fetching', async () => {
+    const { calls, restore } = stubFetch(async () => Response.json([]));
+    try {
+      const cfg = { url: 'http://ha.test:8123', token: TOKEN };
+      expect(await callHomeAssistantService(cfg, 'sensor.temperature', 'turn_on')).toEqual({
+        error: 'Home Assistant: turn_on is not supported for sensor entities',
+      });
+      expect(await callHomeAssistantService(cfg, 'scene.movie_night', 'turn_off')).toEqual({
+        error: 'Home Assistant: turn_off is not supported for scene entities',
+      });
+      expect(await callHomeAssistantService(cfg, 'cover.volet', 'turn_on')).toEqual({
+        error: 'Home Assistant: turn_on is not supported for cover entities',
+      });
+      expect(await callHomeAssistantService(cfg, 'automation.morning', 'toggle')).toEqual({
+        error: 'Home Assistant: toggle is not supported for automation entities',
+      });
+      expect(await callHomeAssistantService(cfg, 'light.salon', 'activate')).toEqual({
+        error: 'Home Assistant: activate is not supported for light entities',
+      });
+      expect(await callHomeAssistantService(cfg, 'light.salon', 'explode')).toEqual({
+        error: 'Home Assistant: unknown action',
+      });
+      for (const bad of [
+        'light',
+        'light.salon/extra',
+        'Light.salon',
+        'light..salon',
+        'light.salon;drop',
+      ]) {
+        expect(await callHomeAssistantService(cfg, bad, 'turn_on')).toEqual({
+          error: 'Home Assistant: invalid entity_id',
+        });
+      }
+      expect(
+        await callHomeAssistantService({ url: 'http://ha.test:8123' }, 'light.salon', 'turn_on'),
+      ).toEqual({
+        error: 'Home Assistant token not configured',
+      });
+      expect(calls).toHaveLength(0);
+    } finally {
+      restore();
+    }
+  });
+
+  test('service calls surface 401/403/500/network failures without the token', async () => {
+    const cases: Array<{ handler: () => Promise<Response>; error: string }> = [
+      {
+        handler: async () => new Response('Unauthorized', { status: 401 }),
+        error: 'Home Assistant rejected the token (401)',
+      },
+      {
+        handler: async () => new Response('Forbidden', { status: 403 }),
+        error: 'Home Assistant rejected the token (403)',
+      },
+      {
+        handler: async () => new Response('boom', { status: 500 }),
+        error: 'Home Assistant service call failed: 500',
+      },
+      {
+        handler: async () => {
+          throw new Error('connection refused');
+        },
+        error: 'Home Assistant service call failed: connection refused',
+      },
+    ];
+    for (const { handler, error } of cases) {
+      const { restore } = stubFetch(handler);
+      try {
+        const result = await callHomeAssistantService(
+          { url: 'http://ha.test:8123', token: TOKEN },
+          'light.salon',
+          'turn_on',
+        );
+        expect(result).toEqual({ error });
+        expect(JSON.stringify(result)).not.toContain(TOKEN);
+      } finally {
+        restore();
+      }
     }
   });
 

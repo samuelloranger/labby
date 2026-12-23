@@ -71,6 +71,99 @@
   let revealed = $state<Record<string, boolean>>({});
   let tagDraft = $state<Record<string, string>>({});
 
+  // --- Home Assistant entity picker (homeassistant type only) ---
+  // Loads the sanitized entity list from the server (which holds the token)
+  // and toggles entity_ids in the same `entities` list the chips above edit,
+  // so manually typed/legacy ids keep working with no picker loaded.
+  type HaPickerEntity = {
+    entityId: string;
+    name: string;
+    domain: string;
+    state: string;
+    unit: string | null;
+  };
+  let haEntities = $state<HaPickerEntity[]>([]);
+  let haLoading = $state(false);
+  let haError = $state<string | null>(null);
+  let haLoaded = $state(false);
+  let haSearch = $state('');
+  let haDomainFilter = $state('all');
+
+  const haCanLoad = $derived.by(() => {
+    const url = typeof formConfig.url === 'string' ? formConfig.url.trim() : '';
+    const token = typeof formConfig.token === 'string' ? formConfig.token.trim() : '';
+    // Editing an existing row: the saved token is used server-side, so a
+    // blank (never returned) token field must not block loading.
+    return Boolean(url && (token || row));
+  });
+  const haDomains = $derived([...new Set(haEntities.map((e) => e.domain))].sort());
+  const haVisible = $derived.by(() => {
+    const q = haSearch.trim().toLowerCase();
+    return haEntities.filter(
+      (e) =>
+        (haDomainFilter === 'all' || e.domain === haDomainFilter) &&
+        (!q || e.name.toLowerCase().includes(q) || e.entityId.toLowerCase().includes(q)),
+    );
+  });
+
+  async function loadHaEntities() {
+    if (haLoading || !haCanLoad) return;
+    haLoading = true;
+    haError = null;
+    try {
+      const res = await fetch('/api/integrations/homeassistant/entities', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: typeof formConfig.url === 'string' ? formConfig.url : '',
+          token: typeof formConfig.token === 'string' ? formConfig.token : '',
+          ...(row ? { id: row.id } : {}),
+        }),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        error?: unknown;
+        entities?: unknown;
+      } | null;
+      if (!res.ok) {
+        throw new Error(
+          typeof body?.error === 'string' && body.error ? body.error : 'Failed to load entities',
+        );
+      }
+      const raw = Array.isArray(body?.entities) ? body.entities : [];
+      haEntities = raw.flatMap((entry) => {
+        if (typeof entry !== 'object' || entry === null) return [];
+        const e = entry as Record<string, unknown>;
+        if (typeof e.entityId !== 'string' || !e.entityId) return [];
+        return [
+          {
+            entityId: e.entityId,
+            name: typeof e.name === 'string' && e.name ? e.name : e.entityId,
+            domain: typeof e.domain === 'string' && e.domain ? e.domain : e.entityId.split('.')[0],
+            state: typeof e.state === 'string' ? e.state : 'unknown',
+            unit: typeof e.unit === 'string' ? e.unit : null,
+          },
+        ];
+      });
+      haLoaded = true;
+    } catch (err) {
+      haError = err instanceof Error && err.message ? err.message : 'Failed to load entities';
+    } finally {
+      haLoading = false;
+    }
+  }
+
+  function toggleHaEntity(entityId: string, checked: boolean) {
+    const cur = tags('entities');
+    formConfig = {
+      ...formConfig,
+      entities: checked
+        ? cur.includes(entityId)
+          ? cur
+          : [...cur, entityId]
+        : cur.filter((x) => x !== entityId),
+    };
+  }
+
   // --- save errors, shown inside the dialog ---
   // Local validation errors keyed by field ('name', 'refreshSeconds', or a
   // config key). Server errors arrive via saveError; editing the named field
@@ -454,6 +547,62 @@
               placeholder={tags(field.key).length ? 'Add another…' : 'Type and press Enter'}
             />
           </div>
+          {#if meta.type === 'homeassistant' && field.key === 'entities'}
+            <div class="ha-picker">
+              <button
+                type="button"
+                class="btn-add-site"
+                disabled={!haCanLoad || haLoading}
+                onclick={loadHaEntities}
+              >
+                {haLoading ? 'Loading devices…' : 'Load devices from Home Assistant'}
+              </button>
+              {#if row}
+                <p class="ha-picker-hint">Loading uses the saved URL and token when the token field is blank.</p>
+              {/if}
+              {#if haError}
+                <p class="state-msg error" role="alert">{haError}</p>
+              {/if}
+              {#if haLoaded}
+                <div class="ha-picker-filters">
+                  <div class="field">
+                    <label for="ha-search">Search entities</label>
+                    <input id="ha-search" type="search" bind:value={haSearch} placeholder="Name or entity ID" />
+                  </div>
+                  <div class="field">
+                    <label for="ha-domain-filter">Domain</label>
+                    <select id="ha-domain-filter" bind:value={haDomainFilter}>
+                      <option value="all">All domains</option>
+                      {#each haDomains as domain}
+                        <option value={domain}>{domain}</option>
+                      {/each}
+                    </select>
+                  </div>
+                </div>
+                <div class="ha-entity-list" role="group" aria-label="Home Assistant entities">
+                  {#each haVisible as entity}
+                    <label class="ha-entity-row">
+                      <input
+                        type="checkbox"
+                        checked={tags(field.key).includes(entity.entityId)}
+                        onchange={(e) => toggleHaEntity(entity.entityId, e.currentTarget.checked)}
+                      />
+                      <span class="ha-entity-main">
+                        <span class="ha-entity-name">{entity.name}</span>
+                        <span class="ha-entity-id">{entity.entityId}</span>
+                      </span>
+                      <span class="ha-entity-state">{entity.state}{#if entity.unit} {entity.unit}{/if}</span>
+                    </label>
+                  {:else}
+                    <p class="ha-picker-empty">No entities match</p>
+                  {/each}
+                </div>
+                <p class="ha-picker-count">
+                  {haEntities.length} loaded · {tags(field.key).length} selected
+                </p>
+              {/if}
+            </div>
+          {/if}
         {:else if field.kind === 'boolean'}
           <label class="check-label" for={`f-${field.key}`}>
             <input
@@ -819,6 +968,87 @@
     padding: 14px 20px;
     border-top: 1px solid var(--glass-brd);
     background: var(--glass-2);
+  }
+
+  /* --- Home Assistant entity picker --- */
+  .ha-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .ha-picker-hint {
+    color: var(--ink-faint);
+    font-size: 0.75rem;
+  }
+  .ha-picker-filters {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .ha-entity-list {
+    max-height: 240px;
+    overflow-y: auto;
+    border: 1px solid var(--glass-brd);
+    border-radius: var(--radius-sm);
+    background: var(--glass-2);
+  }
+  .ha-entity-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--glass-brd);
+    cursor: pointer;
+    min-width: 0;
+  }
+  .ha-entity-row:last-child {
+    border-bottom: none;
+  }
+  .ha-entity-row input[type='checkbox'] {
+    flex: none;
+  }
+  .ha-entity-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .ha-entity-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+  .ha-entity-id {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-faint);
+    font-size: 0.72rem;
+  }
+  .ha-entity-state {
+    flex: none;
+    color: var(--ink-dim);
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .ha-picker-empty {
+    padding: 10px;
+    color: var(--ink-faint);
+    font-size: 0.8rem;
+  }
+  .ha-picker-count {
+    color: var(--ink-faint);
+    font-size: 0.76rem;
+    font-weight: 600;
+  }
+  @media (max-width: 640px) {
+    .ha-picker-filters {
+      grid-template-columns: 1fr;
+    }
   }
 
   @media (max-width: 640px) {
