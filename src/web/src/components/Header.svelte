@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Monitor, Moon, Settings, Database, Sun, LogOut } from '@lucide/svelte';
+  import { LayoutGrid, Monitor, Moon, Settings, Database, Sun, LogOut } from '@lucide/svelte';
   import Modal from './Modal.svelte';
   import Select from './Select.svelte';
   import { get } from 'svelte/store';
@@ -16,7 +16,17 @@
     type Palette,
   } from '$lib/theme';
 
-  let { config, integrations = [] }: { config: Dashboard; integrations?: IntegrationRow[] } = $props();
+  let {
+    config,
+    integrations = [],
+    arranging = false,
+    onToggleArrange,
+  }: {
+    config: Dashboard;
+    integrations?: IntegrationRow[];
+    arranging?: boolean;
+    onToggleArrange?: () => void;
+  } = $props();
   const title = $derived(config.title ?? 'Labby');
 
   const initial = decomposeTheme(config.theme?.default ?? 'system');
@@ -319,6 +329,18 @@
       />
     </span>
 
+    <button
+      class="iconbtn"
+      data-arrange-toggle
+      onclick={onToggleArrange}
+      disabled={integrations.length === 0}
+      aria-label="Arrange widgets"
+      aria-pressed={arranging}
+      title="Arrange widgets"
+    >
+      <LayoutGrid size={17} />
+    </button>
+
     <button class="iconbtn" onclick={() => window.location.hash = '#settings'} aria-label="Manage services" title="Manage services">
       <Database size={17} />
     </button>
@@ -408,17 +430,18 @@
 {/if}
 
 <style>
-  /* On phones the quick theme picker lives in the Customize modal instead. */
-  @media (max-width: 720px) {
-    .quick-theme {
-      display: none;
-    }
-  }
-
   .quick-theme {
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  /* On phones the quick theme picker lives in the Customize modal instead.
+     Must come after the base rule: same specificity, so the later one wins. */
+  @media (max-width: 720px) {
+    .quick-theme {
+      display: none;
+    }
   }
 
   .mode-toggle {
@@ -450,5 +473,16 @@
   .mode-btn.active {
     background: var(--accent-soft);
     color: var(--accent-ink);
+  }
+
+  .iconbtn[aria-pressed='true'] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+  }
+
+  .iconbtn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 </style>

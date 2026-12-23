@@ -14,6 +14,7 @@ import {
   ThemeSchema,
 } from './config/schema';
 import {
+  clearMobileOrder,
   createIntegration,
   DB_PATH,
   db,
@@ -23,6 +24,7 @@ import {
   type IntegrationRow,
   listIntegrations,
   reorderIntegrations,
+  reorderMobileIntegrations,
   replaceAllIntegrations,
   setSetting,
   updateIntegration,
@@ -168,6 +170,21 @@ app.post('/api/integrations/reorder', async (c) => {
   const parsed = z.object({ ids: z.array(z.number().int()) }).safeParse(body);
   if (!parsed.success) return c.json({ error: 'Invalid reorder payload' }, 400);
   reorderIntegrations(parsed.data.ids);
+  return c.json({ ok: true });
+});
+
+// Phone-only order (≤720px single column). Kept separate from the endpoint
+// above so a mobile save can never rewrite the desktop `position` values.
+app.post('/api/integrations/mobile-reorder', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = z.object({ ids: z.array(z.number().int()) }).safeParse(body);
+  if (!parsed.success) return c.json({ error: 'Invalid reorder payload' }, 400);
+  reorderMobileIntegrations(parsed.data.ids);
+  return c.json({ ok: true });
+});
+
+app.post('/api/integrations/mobile-reset', (c) => {
+  clearMobileOrder();
   return c.json({ ok: true });
 });
 
@@ -482,6 +499,9 @@ const RestoreSchema = z.object({
         .nullable()
         .transform((v) => (v !== null && (v < 1 || v > MAX_REFRESH_SECONDS) ? null : v)),
       position: z.number().int().optional(),
+      // Backups from before the mobile order existed carry no field: those
+      // installs restore to "follow desktop" on phones, as they were.
+      mobilePosition: z.number().int().nullable().optional(),
     }),
   ),
 });

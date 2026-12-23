@@ -93,6 +93,8 @@
     }
 
     if (e.key === 'Escape' || e.key === 'Tab') {
+      // Escape closes the list only, not the dialog or mode it was opened in.
+      if (e.key === 'Escape') e.preventDefault();
       open = false;
       selectEl?.focus();
     } else if (e.key === 'ArrowDown') {

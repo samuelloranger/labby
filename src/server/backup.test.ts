@@ -166,6 +166,57 @@ test('POST /api/restore turns an old backup refreshSeconds out of range into the
   }
 });
 
+test('POST /api/restore round-trips mobile positions and defaults old backups to following desktop', async () => {
+  const original = {
+    version: 1,
+    dashboard: JSON.parse(await (await app.request('/api/config')).text()),
+    integrations: listIntegrations(),
+  };
+  const restore = (body: unknown) =>
+    app.request('/api/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const rows = [
+    {
+      id: 9101,
+      name: `${TAG}mob-a`,
+      type: 'radarr',
+      config: {},
+      enabled: true,
+      refreshSeconds: null,
+      position: 0,
+      mobilePosition: 7,
+    },
+    {
+      id: 9102,
+      name: `${TAG}mob-b`,
+      type: 'radarr',
+      config: {},
+      enabled: true,
+      refreshSeconds: null,
+      position: 1,
+    },
+  ];
+  try {
+    const res = await restore({ ...original, integrations: rows });
+    expect(res.status).toBe(200);
+    const after = listIntegrations();
+    expect(after.find((r) => r.id === 9101)?.mobilePosition).toBe(7);
+    // Pre-mobile-order backups have no field: restore as "follow desktop".
+    expect(after.find((r) => r.id === 9102)?.mobilePosition).toBeNull();
+    // And the exported shape carries it back out for the next backup.
+    const exported = (await (await app.request('/api/integrations')).json()) as Array<{
+      id: number;
+      mobilePosition: number | null;
+    }>;
+    expect(exported.find((r) => r.id === 9101)?.mobilePosition).toBe(7);
+  } finally {
+    await restore(original);
+  }
+});
+
 test('POST /api/restore accepts a backup holding the old reelward type', async () => {
   const original = {
     version: 1,

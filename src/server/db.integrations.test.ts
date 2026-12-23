@@ -1,11 +1,14 @@
 import { expect, test } from 'bun:test';
 import {
+  clearMobileOrder,
   createIntegration,
   db,
   deleteIntegration,
+  effectiveMobileRows,
   getIntegration,
   listIntegrations,
   reorderIntegrations,
+  reorderMobileIntegrations,
   replaceAllIntegrations,
   runMigrations,
   updateIntegration,
@@ -245,5 +248,73 @@ test('migration v7 renames reelward rows to rawkoon and encrypts their secrets',
     });
   } finally {
     deleteIntegration(id);
+  }
+});
+
+test('mobile position defaults to following desktop and reorders independently', () => {
+  const tag = '__mobile_pos__';
+  for (const r of listIntegrations().filter((r) => r.name.startsWith(tag))) deleteIntegration(r.id);
+  const a = createIntegration({
+    name: `${tag}a`,
+    type: 'radarr',
+    config: {},
+    enabled: true,
+    refreshSeconds: null,
+  });
+  const b = createIntegration({
+    name: `${tag}b`,
+    type: 'sonarr',
+    config: {},
+    enabled: true,
+    refreshSeconds: null,
+  });
+  try {
+    expect(a.mobilePosition).toBeNull();
+    expect(b.mobilePosition).toBeNull();
+    const desktopBefore = [a.position, b.position];
+
+    reorderMobileIntegrations([b.id, a.id]);
+    expect(getIntegration(b.id)?.mobilePosition).toBeLessThan(
+      getIntegration(a.id)?.mobilePosition ?? -1,
+    );
+    // Desktop order untouched by the mobile reorder.
+    expect([getIntegration(a.id)?.position, getIntegration(b.id)?.position]).toEqual(desktopBefore);
+    const mobileTagOrder = effectiveMobileRows(listIntegrations())
+      .filter((r) => r.name.startsWith(tag))
+      .map((r) => r.id);
+    expect(mobileTagOrder).toEqual([b.id, a.id]);
+
+    // A partial mobile reorder appends the rest in their current mobile order.
+    const c = createIntegration({
+      name: `${tag}c`,
+      type: 'radarr',
+      config: {},
+      enabled: true,
+      refreshSeconds: null,
+    });
+    try {
+      expect(c.mobilePosition).toBeNull();
+      // New row appends after the custom ranks until the next mobile save.
+      const withNew = effectiveMobileRows(listIntegrations())
+        .filter((r) => r.name.startsWith(tag))
+        .map((r) => r.id);
+      expect(withNew).toEqual([b.id, a.id, c.id]);
+      reorderMobileIntegrations([c.id]);
+      const partial = effectiveMobileRows(listIntegrations())
+        .filter((r) => r.name.startsWith(tag))
+        .map((r) => r.id);
+      expect(partial).toEqual([c.id, b.id, a.id]);
+    } finally {
+      deleteIntegration(c.id);
+    }
+
+    clearMobileOrder();
+    expect(getIntegration(a.id)?.mobilePosition).toBeNull();
+    expect(getIntegration(b.id)?.mobilePosition).toBeNull();
+    expect([getIntegration(a.id)?.position, getIntegration(b.id)?.position]).toEqual(desktopBefore);
+  } finally {
+    clearMobileOrder();
+    deleteIntegration(a.id);
+    deleteIntegration(b.id);
   }
 });

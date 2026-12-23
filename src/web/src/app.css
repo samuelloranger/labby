@@ -811,10 +811,45 @@ header.top {
   }
 }
 
-/* masonry: cards flow into columns; keep each card intact and spaced */
-.grid > .card {
+/* masonry: cards flow into columns; keep each card intact and spaced.
+   App.svelte wraps every widget in a .widget-slot (the FLIP/drag unit), so
+   the break + spacing live on the slot now, not on the card itself. */
+.grid > .widget-slot {
   break-inside: avoid;
   margin-bottom: 20px;
+}
+
+/* Moving a card in the DOM restarts its CSS animations, so every reorder
+   would replay the tile pop-in and regrow the bars. App.svelte adds .settled
+   the first time cards can move; entrances have long finished by then. */
+.grid.settled :is(.tile, .bar > *, .beszel-disk-bar > *, .usage > *),
+.drag-ghost :is(.tile, .bar > *, .beszel-disk-bar > *, .usage > *) {
+  animation: none;
+}
+
+/* Sliding a card with a backdrop-filter re-blurs it on every frame. */
+.grid.arranging .card,
+.drag-ghost .card {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* The copy of a card that follows the pointer during a drag (App.svelte).
+   Appended to <body>, so this cannot be a component style; the longer
+   selector outranks the component's own `position: relative` on slots. */
+body > .widget-slot.drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 60;
+  pointer-events: none;
+  will-change: translate;
+}
+
+/* Glass over other cards is unreadable, so the copy carries its own wallpaper. */
+.drag-ghost .card {
+  background: linear-gradient(var(--glass), var(--glass)), var(--wall);
+  box-shadow: var(--shadow-hi);
 }
 
 /* The board went straight from three columns to one at 1080px, so every width
@@ -837,17 +872,27 @@ header.top {
   .header-time {
     display: none !important;
   }
+  /* Always one row: a long title gives way, the buttons never wrap. */
   .top-in {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
     gap: 8px;
     padding: 8px 12px;
   }
+  .top-in > :not(.brand) {
+    flex: none;
+  }
   .brand {
+    flex: 0 1 auto;
+    min-width: 0;
     font-size: 1.1rem;
     gap: 6px;
+  }
+  .brand .logo {
+    flex: none;
+  }
+  .brand span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .brand .logo {
     width: 22px;
@@ -2718,9 +2763,13 @@ body::before {
   font-size: 15px;
 }
 
-:root[data-density="compact"] .top-in {
-  padding: 8px 24px;
-  gap: 16px;
+/* Phones already have a tighter header than this; there it would only push the
+   last button onto a second row. */
+@media (min-width: 721px) {
+  :root[data-density="compact"] .top-in {
+    padding: 8px 24px;
+    gap: 16px;
+  }
 }
 
 :root[data-density="compact"] .brand {
@@ -2763,7 +2812,7 @@ body::before {
   column-gap: 12px;
 }
 
-:root[data-density="compact"] .grid > .card {
+:root[data-density="compact"] .grid > .widget-slot {
   margin-bottom: 12px;
 }
 
