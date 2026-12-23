@@ -872,17 +872,27 @@ body > .widget-slot.drag-ghost {
   .header-time {
     display: none !important;
   }
+  /* Always one row: a long title gives way, the buttons never wrap. */
   .top-in {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
     gap: 8px;
     padding: 8px 12px;
   }
+  .top-in > :not(.brand) {
+    flex: none;
+  }
   .brand {
+    flex: 0 1 auto;
+    min-width: 0;
     font-size: 1.1rem;
     gap: 6px;
+  }
+  .brand .logo {
+    flex: none;
+  }
+  .brand span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .brand .logo {
     width: 22px;

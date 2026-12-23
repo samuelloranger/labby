@@ -925,6 +925,43 @@ const until = async (condition: () => boolean | Promise<boolean>) => {
   for (let i = 0; i < 80 && !(await condition()); i++) await Bun.sleep(50);
 };
 
+e2e('the phone header is one row at every width, even with a long title and large counts', async () => {
+  for (const compact of [false, true]) {
+    const { page, close } = await arrangeBoard({ width: 390, height: 844, compact });
+    try {
+      for (const long of [false, true]) {
+        if (long) {
+          await page.evaluate(() => {
+            (document.querySelector('.brand span') as HTMLElement).textContent = 'a very long dashboard title';
+            for (const b of document.querySelectorAll('.summary b')) b.textContent = '28';
+          });
+        }
+        for (const width of [320, 360, 390, 430, 720]) {
+          await page.setViewportSize({ width, height: 844 });
+          const header = await page.evaluate(() => {
+            const items = [...document.querySelectorAll('.top-in > *')]
+              .filter((el) => !el.classList.contains('sr-only'))
+              .map((el) => el.getBoundingClientRect())
+              .filter((r) => r.width > 0);
+            return {
+              height: document.querySelector('header.top')?.getBoundingClientRect().height ?? 0,
+              right: Math.max(...items.map((r) => r.right)),
+              overlaps: items.some((r, i) => i > 0 && r.left < items[i - 1].right),
+            };
+          });
+          expect(header.height).toBeLessThan(64);
+          expect(header.right).toBeLessThanOrEqual(width);
+          expect(header.overlaps).toBe(false);
+        }
+      }
+      await page.setViewportSize({ width: 320, height: 844 });
+      if (process.env.HEADER_SHOT) await page.screenshot({ path: `/tmp/hdr-${compact}.png`, clip: { x: 0, y: 0, width: 320, height: 130 } });
+    } finally {
+      await close();
+    }
+  }
+}, 30_000);
+
 e2e('arrange: quick moves on a slow connection all land, and focus stays on the pressed button', async () => {
   const { page, posts, close } = await arrangeBoard({ width: 1280, height: 900, count: 5 }, async () => {
     await Bun.sleep(300);
