@@ -75,7 +75,6 @@ describe('Home Assistant client', () => {
             state: 'on',
             unit: null,
             domain: 'light',
-            icon: 'mdi:lightbulb',
           },
           {
             entityId: 'sensor.temperature',
@@ -181,7 +180,22 @@ describe('Home Assistant client', () => {
     }
   });
 
-  test('network failure is a card error via soft(), token absent', async () => {
+  test('403 yields a whole-card token error and never leaks the token', async () => {
+    const { restore } = stubFetch(async () => new Response('Forbidden', { status: 403 }));
+    try {
+      const result = await getHomeAssistantEntities({
+        url: 'http://ha.test:8123',
+        token: TOKEN,
+        entities: ['light.salon', 'sensor.temperature'],
+      });
+      expect(result).toEqual({ error: 'Home Assistant rejected the token (403)' });
+      expect(JSON.stringify(result)).not.toContain(TOKEN);
+    } finally {
+      restore();
+    }
+  });
+
+  test('a network failure degrades that entity to unavailable, token absent', async () => {
     const { restore } = stubFetch(async () => {
       throw new Error('connection refused');
     });
@@ -191,7 +205,111 @@ describe('Home Assistant client', () => {
         token: TOKEN,
         entities: ['light.salon'],
       });
-      expect(result).toEqual({ error: 'connection refused' });
+      expect(result).toEqual({
+        entities: [
+          {
+            entityId: 'light.salon',
+            name: 'light.salon',
+            state: 'unavailable',
+            unit: null,
+            domain: 'light',
+          },
+        ],
+      });
+      expect(JSON.stringify(result)).not.toContain(TOKEN);
+    } finally {
+      restore();
+    }
+  });
+
+  test('one failing entity (500 / network) does not blank healthy entities', async () => {
+    const { restore } = stubFetch(async (url) => {
+      if (url.endsWith('/api/states/light.salon')) {
+        return Response.json({
+          entity_id: 'light.salon',
+          state: 'on',
+          attributes: { friendly_name: 'Salon' },
+        });
+      }
+      if (url.endsWith('/api/states/sensor.temperature')) {
+        return new Response('boom', { status: 500 });
+      }
+      throw new Error('connection refused');
+    });
+    try {
+      const result = await getHomeAssistantEntities({
+        url: 'http://ha.test:8123',
+        token: TOKEN,
+        entities: ['light.salon', 'sensor.temperature', 'switch.laveuse'],
+      });
+      expect(result).toEqual({
+        entities: [
+          { entityId: 'light.salon', name: 'Salon', state: 'on', unit: null, domain: 'light' },
+          {
+            entityId: 'sensor.temperature',
+            name: 'sensor.temperature',
+            state: 'unavailable',
+            unit: null,
+            domain: 'sensor',
+          },
+          {
+            entityId: 'switch.laveuse',
+            name: 'switch.laveuse',
+            state: 'unavailable',
+            unit: null,
+            domain: 'switch',
+          },
+        ],
+      });
+      expect(JSON.stringify(result)).not.toContain(TOKEN);
+    } finally {
+      restore();
+    }
+  });
+
+  test('malformed state payloads degrade per entity, healthy ones still render', async () => {
+    const { restore } = stubFetch(async (url) => {
+      if (url.endsWith('/api/states/light.salon')) {
+        return Response.json({
+          entity_id: 'light.salon',
+          state: 'on',
+          attributes: { friendly_name: 'Salon' },
+        });
+      }
+      if (url.endsWith('/api/states/sensor.humidity')) {
+        return new Response('not json', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      // Valid JSON, wrong shape (array instead of a state object).
+      return Response.json(['not', 'a', 'state']);
+    });
+    try {
+      const result = await getHomeAssistantEntities({
+        url: 'http://ha.test:8123',
+        token: TOKEN,
+        entities: ['light.salon', 'sensor.humidity', 'switch.laveuse'],
+      });
+      expect(result).toEqual({
+        entities: [
+          { entityId: 'light.salon', name: 'Salon', state: 'on', unit: null, domain: 'light' },
+          {
+            entityId: 'sensor.humidity',
+            name: 'sensor.humidity',
+            state: 'unavailable',
+            unit: null,
+            domain: 'sensor',
+          },
+          {
+            entityId: 'switch.laveuse',
+            name: 'switch.laveuse',
+            state: 'unavailable',
+            unit: null,
+            domain: 'switch',
+          },
+        ],
+      });
       expect(JSON.stringify(result)).not.toContain(TOKEN);
     } finally {
       restore();
@@ -259,6 +377,31 @@ describe('Home Assistant client', () => {
         'light.a',
         'light.b',
       ]);
+    } finally {
+      restore();
+    }
+  });
+
+  test('max <= 0 fetches nothing and returns empty', async () => {
+    const { calls, restore } = stubFetch(async (url) =>
+      Response.json({
+        entity_id: url.split('/').pop(),
+        state: 'on',
+        attributes: {},
+      }),
+    );
+    try {
+      for (const max of [0, -2]) {
+        expect(
+          await getHomeAssistantEntities({
+            url: 'http://ha.test:8123',
+            token: TOKEN,
+            entities: ['light.a', 'light.b'],
+            max,
+          }),
+        ).toEqual({ entities: [] });
+      }
+      expect(calls).toHaveLength(0);
     } finally {
       restore();
     }

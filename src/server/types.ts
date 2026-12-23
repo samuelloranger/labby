@@ -341,7 +341,6 @@ export type HomeAssistantEntity = {
   state: string;
   unit: string | null;
   domain: string;
-  icon?: string;
   deviceClass?: string;
 };
 

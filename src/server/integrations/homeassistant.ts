@@ -55,9 +55,13 @@ function domainOf(entityId: string): string {
   return entityId.split('.')[0] || entityId;
 }
 
-// A configured entity Home Assistant does not know (404) degrades to an
-// 'unavailable' row naming the typo, instead of failing the whole card —
-// the other entities still render.
+// A configured entity Home Assistant does not know (404), or whose individual
+// fetch fails for any other reason (5xx, network, malformed payload), degrades
+// to an 'unavailable' row naming the entity, instead of failing the whole
+// card — healthy entities still render. Only auth failures (401/403) fail the
+// card, via TokenRejectedError below.
+class TokenRejectedError extends Error {}
+
 function unavailableEntity(entityId: string): HomeAssistantEntity {
   return {
     entityId,
@@ -84,7 +88,7 @@ async function fetchEntity(
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (res.status === 401 || res.status === 403) {
-    throw new Error(`Home Assistant rejected the token (${res.status})`);
+    throw new TokenRejectedError(`Home Assistant rejected the token (${res.status})`);
   }
   if (res.status === 404) return unavailableEntity(entityId);
   if (!res.ok) throw new Error(`Home Assistant error: ${res.status}`);
@@ -100,7 +104,6 @@ async function fetchEntity(
 
   const resolvedId = str(raw.entity_id) ?? entityId;
   const attributes = record(raw.attributes) ?? {};
-  const icon = str(attributes.icon);
   const deviceClass = str(attributes.device_class);
   return {
     entityId: resolvedId,
@@ -108,9 +111,16 @@ async function fetchEntity(
     state: stateString(raw.state),
     unit: str(attributes.unit_of_measurement),
     domain: domainOf(resolvedId),
-    ...(icon ? { icon } : {}),
     ...(deviceClass ? { deviceClass } : {}),
   };
+}
+
+function resolveWanted(ids: string[], max: unknown): string[] {
+  if (max === undefined || max === null || max === '') return ids;
+  const n = Number(max);
+  if (!Number.isFinite(n)) return ids;
+  if (n <= 0) return [];
+  return ids.slice(0, Math.round(n));
 }
 
 export async function getHomeAssistantEntities(
@@ -127,11 +137,26 @@ export async function getHomeAssistantEntities(
   if (ids.length === 0) return { entities: [] };
 
   // Max items is display-side in the widget too; here it caps how many
-  // configured entities we fetch per poll.
-  const max = Number(config.max);
-  const wanted = Number.isFinite(max) && max > 0 ? ids.slice(0, Math.round(max)) : ids;
+  // configured entities we fetch per poll. An explicit max <= 0 means "show
+  // none" (fetch nothing), while an absent/non-numeric max leaves the full
+  // configured list in place.
+  const wanted = resolveWanted(ids, config.max);
+  if (wanted.length === 0) return { entities: [] };
 
-  return soft('Home Assistant', async () => ({
-    entities: await Promise.all(wanted.map((id) => fetchEntity(base, token, id))),
-  }));
+  return soft('Home Assistant', async () => {
+    const settled = await Promise.allSettled(wanted.map((id) => fetchEntity(base, token, id)));
+    const entities: HomeAssistantEntity[] = [];
+    for (const [index, result] of settled.entries()) {
+      if (result.status === 'fulfilled') {
+        entities.push(result.value);
+      } else if (result.reason instanceof TokenRejectedError) {
+        // Auth failure is global: the token will fail every entity, so the
+        // whole card reports it instead of a column of unavailable rows.
+        throw result.reason;
+      } else {
+        entities.push(unavailableEntity(wanted[index]));
+      }
+    }
+    return { entities };
+  });
 }

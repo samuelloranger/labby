@@ -13,7 +13,13 @@
   const state = $derived($store as WidgetState<HomeAssistantData>);
   const data = $derived(state.data);
   const entities = $derived(data?.entities ?? []);
-  const limit = $derived(max && max > 0 ? max : 10);
+  // Absent max defaults to 10; an explicit max <= 0 shows none (mirrors the
+  // server, which fetches nothing for max <= 0).
+  const limit = $derived.by(() => {
+    if (max === undefined || max === null) return 10;
+    const n = Number(max);
+    return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 10;
+  });
   const visible = $derived(entities.slice(0, limit));
 
   // Read-only: Home Assistant's own mdi: icons cannot render through the
@@ -73,7 +79,7 @@
     <div class="skeleton" style="height:120px"></div>
   {:else if state.error && !data}
     <p class="state-msg error" role="alert"><span class="dot down" aria-hidden="true"></span>{state.error}</p>
-  {:else if entities.length === 0}
+  {:else if visible.length === 0}
     <p class="state-msg">No entities configured</p>
   {:else}
     <div class="rows">
