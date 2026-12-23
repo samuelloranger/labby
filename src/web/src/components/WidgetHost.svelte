@@ -16,6 +16,7 @@
   import SiteWatcher from '../widgets/SiteWatcher.svelte';
   import Seerr from '../widgets/Seerr.svelte';
   import Sabnzbd from '../widgets/Sabnzbd.svelte';
+  import HomeAssistant from '../widgets/HomeAssistant.svelte';
   import type { IntegrationRow } from '$lib/types';
 
   let { integration }: { integration: IntegrationRow } = $props();
@@ -60,4 +61,6 @@
   <Seerr {title} integrationId={id} max={c.max} />
 {:else if integration.type === 'bookmarks'}
   <Bookmarks {title} integrationId={id} />
+{:else if integration.type === 'homeassistant'}
+  <HomeAssistant {title} integrationId={id} max={c.max} />
 {/if}

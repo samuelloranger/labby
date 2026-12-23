@@ -89,6 +89,10 @@ Each enabled integration renders as a dashboard widget. You can add multiple int
     <img src="https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons@master/svg/hacker-news.svg" alt="Hacker News" />
     <span>Hacker News</span>
   </a>
+  <a class="integration-tile" href="https://www.home-assistant.io/" target="_blank" rel="noreferrer noopener">
+    <img src="https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons@master/svg/home-assistant.svg" alt="Home Assistant" />
+    <span>Home Assistant</span>
+  </a>
 </div>
 
 | Project | Type | What to configure |
@@ -115,6 +119,7 @@ Each enabled integration renders as a dashboard widget. You can add multiple int
 | [Bookmarks](#built-in-integrations) | `bookmarks` | Links with title, URL, and optional icon |
 | [Reddit](https://www.reddit.com/) | `reddit` | Subreddits to merge into one feed |
 | [Hacker News](https://news.ycombinator.com/) | `hackernews` | No config |
+| [Home Assistant](https://www.home-assistant.io/) | `homeassistant` | URL, long-lived access token, entity IDs (read-only) |
 
 Jellyfin and Plex cards show active sessions plus a scrollable **Recently added** strip of movies and TV episodes. Posters are served through Labby so media server credentials stay on the server. The strip uses the same integration settings; no extra configuration is needed.
 

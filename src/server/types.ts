@@ -335,6 +335,20 @@ export type SabnzbdPayload = {
   slots: SabnzbdSlot[];
 };
 
+export type HomeAssistantEntity = {
+  entityId: string;
+  name: string;
+  state: string;
+  unit: string | null;
+  domain: string;
+  icon?: string;
+  deviceClass?: string;
+};
+
+export type HomeAssistantPayload = {
+  entities: HomeAssistantEntity[];
+};
+
 export type Channel = string;
 
 export type IntegrationConfig = Record<string, unknown>;
@@ -356,4 +370,5 @@ export type ChannelPayload =
   | CalendarPayload
   | SpeedtestPayload
   | SiteWatcherPayload
+  | HomeAssistantPayload
   | SeerrPayload;

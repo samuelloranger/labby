@@ -43,6 +43,7 @@
     speedtest: '/icons/speedtest-tracker.svg',
     sitewatcher: 'lucide:activity',
     bookmarks: 'lucide:layout-grid',
+    homeassistant: 'di:home-assistant',
   };
 
   const selectedMeta = $derived(types.find((t) => t.type === formType));

@@ -7,6 +7,7 @@ import { type CalendarConfig, getCalendarEvents } from './calendar';
 import { containerAction, containerLogs, type DockerConfig, listContainers } from './docker-client';
 import { type EmbyConfig, getEmbySessions } from './emby';
 import { getHackerNews, type HNConfig } from './hackernews';
+import { getHomeAssistantEntities, type HomeAssistantConfig } from './homeassistant';
 import { getJellyfinRecent, getJellyfinSessions, type JellyfinConfig } from './jellyfin';
 import { checkSites, type MonitorConfig } from './monitor';
 import { getOpenWeather, type WeatherConfig } from './openweather';
@@ -46,7 +47,8 @@ export type IntegrationType =
   | 'calendar'
   | 'speedtest'
   | 'sitewatcher'
-  | 'bookmarks';
+  | 'bookmarks'
+  | 'homeassistant';
 
 export type FieldDef = {
   key: string;
@@ -336,6 +338,17 @@ export const INTEGRATIONS: Record<IntegrationType, IntegrationDef> = {
       MAX_FIELD,
     ],
     fetch: (c) => getSiteWatcherStatus(c as SiteWatcherConfig),
+  },
+  homeassistant: {
+    label: 'Home Assistant',
+    defaultRefreshSeconds: 20,
+    fields: [
+      { key: 'url', label: 'URL' },
+      { key: 'token', label: 'Long-lived access token', secret: true },
+      { key: 'entities', label: 'Entity IDs', kind: 'list' },
+      MAX_FIELD,
+    ],
+    fetch: (c) => getHomeAssistantEntities(c as HomeAssistantConfig),
   },
   bookmarks: {
     label: 'Bookmarks',
