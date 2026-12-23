@@ -139,7 +139,7 @@ export function readAuthConfig(env: Env): AuthConfig | null {
 }
 
 const SESSION_COOKIE = 'oidc-auth'; // library default name
-const PUBLIC_PATH = /^\/(assets|fonts|icons)\/|^\/(manifest\.webmanifest|sw\.js)$/;
+const PUBLIC_PATH = /^\/(assets|fonts|icons)\/|^\/(manifest\.webmanifest|sw\.js|healthz)$/;
 
 function str(v: unknown): string {
   return typeof v === 'string' ? v : '';

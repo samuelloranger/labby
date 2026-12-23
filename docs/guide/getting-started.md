@@ -30,3 +30,9 @@ Phones (720px and under) can keep a separate order. On the Manage Services page,
 Labby stores configuration in SQLite at `config/labby.db`. The mounted `config/` directory must be writable by the user running the container.
 
 If the database reports `SQLITE_READONLY`, set `user: "<uid>:<gid>"` in `docker-compose.yml` to match the owner of `config/`.
+
+## Health Check
+
+`GET /healthz` returns `200` when Labby can do its job and `503` when it can't: the database is not writable, the web app is missing, or the refresh timers have stopped. It works without login, so an uptime monitor can use it directly. The Docker image already runs it as its health check.
+
+A monitored service being down does not make Labby unhealthy. An invalid dashboard config shows as `"config": false`, still with `200`.
