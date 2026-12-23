@@ -258,6 +258,12 @@ The `icon` field accepts prefixed strings:
 
 Set poll cadence per integration on the Manage Services page (`refreshSeconds`; defaults come from the integration type). The browser receives updates via SSE, not its own timers.
 
+### Widget layout & mobile order
+
+Tap the grid icon (**Arrange widgets**) in the header to rearrange the dashboard in place: drag a card by its grip handle, use the ↑/↓ buttons on each card, or focus a grip and press **Space** to pick the card up, arrow keys to move it, **Space** again to drop, and **Escape** to cancel. Changes save immediately, with Undo, Cancel (restore the order from before arranging), and Reset in the arrange bar. The same order can also be set from the Manage Services page.
+
+Phones (720px and under) get their **own order**, because a single column buries the widgets you check first. Edit it in Manage Services → **Mobile order** with the ↑/↓ buttons or the position picker, or directly on the phone with Arrange mode — either way the desktop order is untouched, and desktop changes never overwrite a custom mobile order. **Use desktop order** clears the custom mobile order and phones follow the desktop again. Until you customize it, phones simply follow the desktop order, exactly as before this feature existed. Disabled integrations keep their place in both orders but stay hidden, newly added ones appear at the end, and both orders are included in backups.
+
 ## Development
 
 ```bash

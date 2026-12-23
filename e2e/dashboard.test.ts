@@ -855,6 +855,231 @@ e2e('Service reordering is keyboard-reachable on a desktop (fine pointer) viewpo
   await page.close();
 }, 30_000);
 
+e2e('dashboard arrange mode reorders by button, keyboard pick-up, and pointer drag', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const rows = [
+    { id: 91, name: 'Alpha', type: 'monitor', config: {}, enabled: true, refreshSeconds: 30, position: 0, mobilePosition: null },
+    { id: 92, name: 'Beta', type: 'monitor', config: {}, enabled: true, refreshSeconds: 30, position: 1, mobilePosition: null },
+    { id: 93, name: 'Gamma', type: 'monitor', config: {}, enabled: true, refreshSeconds: 30, position: 2, mobilePosition: null },
+  ];
+  const reorderPosts: Array<{ ids: number[] }> = [];
+  await page.route('**/api/integrations/reorder', async (route) => {
+    reorderPosts.push(route.request().postDataJSON() as { ids: number[] });
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
+  await page.route('**/api/integrations', (route) =>
+    route.fulfill({ contentType: 'application/json', body: JSON.stringify(rows) }),
+  );
+  for (const row of rows) {
+    await page.route(`**/api/integrations/${row.id}/data`, (route) =>
+      route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          sites: [{ title: row.name, checkUrl: 'http://127.0.0.1:1', status: 'down', latencyMs: null }],
+          summary: { up: 0, warn: 0, down: 1 },
+        }),
+      }),
+    );
+  }
+  const slotOrder = () =>
+    page.evaluate(() => [...document.querySelectorAll('.widget-slot')].map((el) => (el as HTMLElement).dataset.widgetId));
+  const liveText = () => page.locator('[aria-live="polite"]').first().innerText();
+  try {
+    await page.goto(BASE, { waitUntil: 'load' });
+    await page.locator('.widget-slot').first().waitFor({ state: 'visible', timeout: 10_000 });
+    expect(await slotOrder()).toEqual(['91', '92', '93']);
+
+    await page.getByRole('button', { name: 'Arrange widgets' }).click();
+    await page.locator('.arrange-bar').waitFor({ state: 'visible' });
+    expect(await page.getByRole('button', { name: 'Arrange widgets' }).getAttribute('aria-pressed')).toBe('true');
+
+    // Button move (the non-drag alternative) saves immediately.
+    await page.getByRole('button', { name: 'Move Alpha down' }).click();
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.widget-slot')].map((el) => (el as HTMLElement).dataset.widgetId).join() === '92,91,93',
+    );
+    expect(reorderPosts.at(-1)?.ids).toEqual([92, 91, 93]);
+    expect(await liveText()).toContain('Alpha moved to position 2 of 3');
+
+    // Keyboard: Space picks up, arrows move, Space drops and saves.
+    const gammaHandle = page.locator('[data-arrange-handle="93"]');
+    await gammaHandle.focus();
+    await page.keyboard.press('Space');
+    expect(await liveText()).toContain('Gamma picked up');
+    await page.keyboard.press('ArrowUp');
+    expect(await slotOrder()).toEqual(['92', '93', '91']);
+    await page.keyboard.press('Space');
+    for (let i = 0; i < 40 && reorderPosts.at(-1)?.ids.join() !== '92,93,91'; i++) await page.waitForTimeout(50);
+    expect(reorderPosts.at(-1)?.ids).toEqual([92, 93, 91]);
+    expect(await liveText()).toContain('Gamma moved to position 2 of 3');
+
+    // Escape cancels a pick-up without saving.
+    const postsBeforeCancel = reorderPosts.length;
+    await page.locator('[data-arrange-handle="92"]').focus();
+    await page.keyboard.press('Space');
+    await page.keyboard.press('ArrowDown');
+    expect(await slotOrder()).toEqual(['93', '92', '91']);
+    await page.keyboard.press('Escape');
+    expect(await slotOrder()).toEqual(['92', '93', '91']);
+    expect(reorderPosts.length).toBe(postsBeforeCancel);
+    expect(await liveText()).toContain('Beta move cancelled');
+
+    // Pointer drag from the grip: ghost follows, drop saves.
+    const handleBox = await page.locator('[data-arrange-handle="91"]').boundingBox();
+    const firstSlotBox = await page.locator('.widget-slot[data-widget-id="92"]').boundingBox();
+    expect(handleBox).not.toBeNull();
+    expect(firstSlotBox).not.toBeNull();
+    await page.mouse.move(handleBox!.x + handleBox!.width / 2, handleBox!.y + handleBox!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(firstSlotBox!.x + firstSlotBox!.width / 2, firstSlotBox!.y + 12, { steps: 12 });
+    expect(await page.locator('.drag-ghost').count()).toBe(1);
+    await page.mouse.up();
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.widget-slot')].map((el) => (el as HTMLElement).dataset.widgetId).join() === '91,92,93',
+    );
+    // The drop saves asynchronously; the live preview already changed the DOM.
+    for (let i = 0; i < 40 && reorderPosts.at(-1)?.ids.join() !== '91,92,93'; i++) await page.waitForTimeout(50);
+    expect(reorderPosts.at(-1)?.ids).toEqual([91, 92, 93]);
+
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await page.locator('.arrange-bar').waitFor({ state: 'detached' });
+    expect(await page.getByRole('button', { name: 'Arrange widgets' }).getAttribute('aria-pressed')).toBe('false');
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+e2e('mobile order editor at phone width reorders independently and resets to desktop', async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const rows = [
+    { id: 91, name: 'Alpha', type: 'monitor', config: {}, enabled: true, refreshSeconds: 30, position: 0, mobilePosition: null },
+    { id: 92, name: 'Beta', type: 'monitor', config: {}, enabled: true, refreshSeconds: 30, position: 1, mobilePosition: null },
+    { id: 93, name: 'Gamma', type: 'monitor', config: {}, enabled: true, refreshSeconds: 30, position: 2, mobilePosition: null },
+  ];
+  const mobilePosts: Array<{ ids: number[] }> = [];
+  let resetPosts = 0;
+  await page.route('**/api/integrations/mobile-reorder', async (route) => {
+    mobilePosts.push(route.request().postDataJSON() as { ids: number[] });
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
+  await page.route('**/api/integrations/mobile-reset', async (route) => {
+    resetPosts++;
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
+  await page.route('**/api/integrations/types', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([{ type: 'monitor', label: 'Monitor', defaultRefreshSeconds: 30, fields: [] }]),
+    }),
+  );
+  await page.route('**/api/integrations', (route) =>
+    route.fulfill({ contentType: 'application/json', body: JSON.stringify(rows) }),
+  );
+  const mobileNames = () => page.locator('.mobile-row .mobile-names strong').allTextContents();
+  try {
+    await page.goto(`${BASE}/#settings`, { waitUntil: 'load' });
+    await page.locator('.mobile-row').first().waitFor({ state: 'visible', timeout: 10_000 });
+    await page.locator('.mobile-order').scrollIntoViewIfNeeded();
+    expect(await mobileNames()).toEqual(['Alpha', 'Beta', 'Gamma']);
+    expect(await page.locator('.mobile-status').innerText()).toContain('No custom mobile order yet');
+    expect(await page.getByRole('button', { name: 'Use desktop order' }).isDisabled()).toBe(true);
+
+    await page.getByRole('button', { name: 'Move Beta up in mobile order' }).click();
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.mobile-row .mobile-names strong')].map((el) => el.textContent).join() === 'Beta,Alpha,Gamma',
+    );
+    expect(mobilePosts.at(-1)?.ids).toEqual([92, 91, 93]);
+    expect(await page.locator('[aria-live="polite"]').first().innerText()).toContain(
+      'Beta moved to position 1 of 3 in the mobile order',
+    );
+
+    // Move-to-position select jumps straight to a rank.
+    await page.locator('#mobile-pos-93').selectOption('1');
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.mobile-row .mobile-names strong')].map((el) => el.textContent).join() === 'Gamma,Beta,Alpha',
+    );
+    expect(mobilePosts.at(-1)?.ids).toEqual([93, 92, 91]);
+
+    await page.getByRole('button', { name: 'Use desktop order' }).click();
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.mobile-row .mobile-names strong')].map((el) => el.textContent).join() === 'Alpha,Beta,Gamma',
+    );
+    expect(resetPosts).toBe(1);
+    expect(await page.locator('.mobile-status').innerText()).toContain('No custom mobile order yet');
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+e2eLocalOnly('desktop arrange persists after reload and mobile order applies only on phones', async () => {
+  const rowsBefore = (await (await fetch(`${BASE}/api/integrations`)).json()) as Array<{
+    id: number;
+    name: string;
+    enabled: boolean;
+  }>;
+  const originalDesktopIds = rowsBefore.map((r) => r.id);
+  const enabledByDesktop = rowsBefore.filter((r) => r.enabled).map((r) => r.id);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const slotOrder = () =>
+    page.evaluate(() => [...document.querySelectorAll('.widget-slot')].map((el) => (el as HTMLElement).dataset.widgetId));
+  try {
+    await page.goto(BASE, { waitUntil: 'load' });
+    await page.locator('.widget-slot').first().waitFor({ state: 'visible', timeout: 10_000 });
+    expect(await slotOrder()).toEqual(enabledByDesktop.map(String));
+
+    await page.getByRole('button', { name: 'Arrange widgets' }).click();
+    const first = page.locator('.widget-slot').first();
+    const firstName = rowsBefore.find((r) => r.id === enabledByDesktop[0])?.name ?? '';
+    await first.getByRole('button', { name: `Move ${firstName} down` }).click();
+    await page.waitForFunction(
+      (expected) =>
+        [...document.querySelectorAll('.widget-slot')].map((el) => (el as HTMLElement).dataset.widgetId).join() !== expected,
+      enabledByDesktop.map(String).join(','),
+    );
+    const desktopAfterMove = (await slotOrder()).map(Number);
+    const expectedDesktop = [enabledByDesktop[1], enabledByDesktop[0], ...enabledByDesktop.slice(2)];
+    expect(desktopAfterMove).toEqual(expectedDesktop);
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+
+    await page.reload({ waitUntil: 'load' });
+    await page.locator('.widget-slot').first().waitFor({ state: 'visible', timeout: 10_000 });
+    expect(await slotOrder()).toEqual(expectedDesktop.map(String));
+
+    // A reversed mobile order shows on a phone viewport and nowhere else.
+    const reversed = [...originalDesktopIds].reverse();
+    await fetch(`${BASE}/api/integrations/mobile-reorder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: reversed }),
+    });
+    const expectedMobile = reversed.filter((id) => enabledByDesktop.includes(id));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload({ waitUntil: 'load' });
+    await page.locator('.widget-slot').first().waitFor({ state: 'visible', timeout: 10_000 });
+    await page.waitForFunction(
+      (expected) =>
+        [...document.querySelectorAll('.widget-slot')].map((el) => (el as HTMLElement).dataset.widgetId).join() === expected,
+      expectedMobile.map(String).join(','),
+    );
+    expect(await slotOrder()).toEqual(expectedMobile.map(String));
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.waitForFunction(
+      (expected) =>
+        [...document.querySelectorAll('.widget-slot')].map((el) => (el as HTMLElement).dataset.widgetId).join() === expected,
+      expectedDesktop.map(String).join(','),
+    );
+    expect(await slotOrder()).toEqual(expectedDesktop.map(String));
+  } finally {
+    await page.close().catch(() => {});
+    await fetch(`${BASE}/api/integrations/reorder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: originalDesktopIds }),
+    }).catch(() => {});
+    await fetch(`${BASE}/api/integrations/mobile-reset`, { method: 'POST' }).catch(() => {});
+  }
+}, 30_000);
+
 e2eLocalOnly('Docker widget counts only running containers as "Running"', async () => {
   const createRes = await fetch(`${BASE}/api/integrations`, {
     method: 'POST',

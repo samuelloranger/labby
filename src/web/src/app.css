@@ -811,10 +811,25 @@ header.top {
   }
 }
 
-/* masonry: cards flow into columns; keep each card intact and spaced */
-.grid > .card {
+/* masonry: cards flow into columns; keep each card intact and spaced.
+   App.svelte wraps every widget in a .widget-slot (the FLIP/drag unit), so
+   the break + spacing live on the slot now, not on the card itself. */
+.grid > .widget-slot {
   break-inside: avoid;
   margin-bottom: 20px;
+}
+
+/* The floating clone that follows the pointer during a dashboard drag
+   (App.svelte). Appended to <body>, so this cannot be a component style. */
+.drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0.96;
+  box-shadow: var(--shadow-hi) !important;
+  will-change: transform;
 }
 
 /* The board went straight from three columns to one at 1080px, so every width

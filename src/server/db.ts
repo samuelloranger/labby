@@ -163,6 +163,17 @@ const migrations: Migration[] = [
       encryptExistingIntegrationSecrets(db);
     },
   },
+  {
+    version: 8,
+    name: 'integration_mobile_position',
+    // NULL means "follow the desktop order" on phones, so existing installs
+    // keep their current phone order with no data rewrite and no manual step.
+    // A custom mobile order assigns a rank to every row; rows created later
+    // stay NULL and append after the custom ranks (see reorderMobileIntegrations).
+    up: `
+      ALTER TABLE integrations ADD COLUMN mobile_position INTEGER;
+    `,
+  },
 ];
 
 export function runMigrations() {
@@ -228,6 +239,13 @@ export type IntegrationRow = {
   enabled: boolean;
   refreshSeconds: number | null;
   position: number;
+  /** Phone-only rank; null = follow the desktop order. */
+  mobilePosition: number | null;
+};
+
+/** Caller input for create/update: ordering fields are server-owned. */
+export type IntegrationInput = Omit<IntegrationRow, 'id' | 'position' | 'mobilePosition'> & {
+  mobilePosition?: number | null;
 };
 
 type Raw = {
@@ -238,6 +256,7 @@ type Raw = {
   enabled: number;
   refresh_seconds: number | null;
   position: number | null;
+  mobile_position: number | null;
 };
 const toRow = (r: Raw): IntegrationRow => ({
   id: r.id,
@@ -247,6 +266,7 @@ const toRow = (r: Raw): IntegrationRow => ({
   enabled: !!r.enabled,
   refreshSeconds: r.refresh_seconds,
   position: r.position ?? r.id,
+  mobilePosition: r.mobile_position ?? null,
 });
 
 export function listIntegrations(): IntegrationRow[] {
@@ -258,13 +278,13 @@ export function getIntegration(id: number): IntegrationRow | null {
   return r ? toRow(r) : null;
 }
 
-export function createIntegration(input: Omit<IntegrationRow, 'id' | 'position'>): IntegrationRow {
+export function createIntegration(input: IntegrationInput): IntegrationRow {
   const nextPos = (
     db.query('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM integrations').get() as { p: number }
   ).p;
   const info = db
     .query(
-      'INSERT INTO integrations (name, type, config, enabled, refresh_seconds, position) VALUES ($name,$type,$config,$enabled,$rs,$pos)',
+      'INSERT INTO integrations (name, type, config, enabled, refresh_seconds, position, mobile_position) VALUES ($name,$type,$config,$enabled,$rs,$pos,$mpos)',
     )
     .run({
       $name: input.name,
@@ -273,14 +293,14 @@ export function createIntegration(input: Omit<IntegrationRow, 'id' | 'position'>
       $enabled: input.enabled ? 1 : 0,
       $rs: input.refreshSeconds,
       $pos: nextPos,
+      // New rows append at the end of both orders: a custom mobile order
+      // keeps its ranks, inherited rows fall after them (see order.ts).
+      $mpos: input.mobilePosition ?? null,
     });
   return getIntegration(Number(info.lastInsertRowid)) as IntegrationRow;
 }
 
-export function updateIntegration(
-  id: number,
-  input: Omit<IntegrationRow, 'id' | 'position'>,
-): IntegrationRow | null {
+export function updateIntegration(id: number, input: IntegrationInput): IntegrationRow | null {
   db.query(
     'UPDATE integrations SET name=$name, type=$type, config=$config, enabled=$enabled, refresh_seconds=$rs WHERE id=$id',
   ).run({
@@ -324,14 +344,67 @@ export function reorderIntegrations(orderedIds: number[]): void {
   tx(orderedIds);
 }
 
+/**
+ * Effective phone order: custom mobile ranks first (rank, then desktop
+ * position), then rows still following desktop (desktop position). Mirrors
+ * resolveMobileOrder in src/web/src/lib/order.ts — keep both in sync.
+ */
+export function effectiveMobileRows(rows: readonly IntegrationRow[]): IntegrationRow[] {
+  const custom = rows.filter((r) => r.mobilePosition !== null);
+  const inherited = rows.filter((r) => r.mobilePosition === null);
+  custom.sort(
+    (a, b) =>
+      (a.mobilePosition ?? 0) - (b.mobilePosition ?? 0) || a.position - b.position || a.id - b.id,
+  );
+  inherited.sort((a, b) => a.position - b.position || a.id - b.id);
+  return [...custom, ...inherited];
+}
+
+export function reorderMobileIntegrations(orderedIds: number[]): void {
+  const tx = db.transaction((ids: number[]) => {
+    // Same completeness rule as reorderIntegrations: honor the given order,
+    // then append the rest in their current effective mobile order, and
+    // renumber every row so a deleted row's rank gap closes on the next save.
+    // Desktop `position` is never touched here.
+    const current = effectiveMobileRows(listIntegrations()).map((r) => r.id);
+    const known = new Set(current);
+    const seen = new Set<number>();
+    const full: number[] = [];
+    for (const id of ids)
+      if (known.has(id) && !seen.has(id)) {
+        seen.add(id);
+        full.push(id);
+      }
+    for (const id of current) if (!seen.has(id)) full.push(id);
+    const stmt = db.query('UPDATE integrations SET mobile_position = $pos WHERE id = $id');
+    full.forEach((id, idx) => {
+      stmt.run({ $id: id, $pos: idx });
+    });
+  });
+  tx(orderedIds);
+}
+
+/** "Use desktop order": drop every custom mobile rank. */
+export function clearMobileOrder(): void {
+  db.query('UPDATE integrations SET mobile_position = NULL').run();
+}
+
 export function replaceAllIntegrations(
-  rows: Array<Omit<IntegrationRow, 'position'> & { position?: number }>,
+  rows: Array<
+    Omit<IntegrationRow, 'position' | 'mobilePosition'> & {
+      position?: number;
+      mobilePosition?: number | null;
+    }
+  >,
 ): void {
-  type RowIn = Omit<IntegrationRow, 'position'> & { position?: number };
+  type RowIn = Omit<IntegrationRow, 'position' | 'mobilePosition'> & {
+    position?: number;
+    mobilePosition?: number | null;
+  };
   const tx = db.transaction((list: RowIn[]) => {
     db.query('DELETE FROM integrations').run();
     const stmt = db.query(
-      'INSERT INTO integrations (id, name, type, config, enabled, refresh_seconds, position) VALUES ($id,$name,$type,$config,$enabled,$rs,$pos)',
+      'INSERT INTO integrations (id, name, type, config, enabled, refresh_seconds, position, mobile_position) VALUES ($id,$name,$type,$config,$enabled,$rs,$pos,$mpos)',
     );
     for (const r of list) {
       stmt.run({
@@ -342,6 +415,7 @@ export function replaceAllIntegrations(
         $enabled: r.enabled ? 1 : 0,
         $rs: r.refreshSeconds,
         $pos: r.position ?? r.id,
+        $mpos: r.mobilePosition ?? null,
       });
     }
   });

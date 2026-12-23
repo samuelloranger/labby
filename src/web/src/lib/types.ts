@@ -53,6 +53,8 @@ export type IntegrationRow = {
   enabled: boolean;
   refreshSeconds: number | null;
   position: number;
+  /** Phone-only rank; null = follow desktop order. Absent on pre-mobile-order payloads. */
+  mobilePosition?: number | null;
 };
 
 export type FieldDef = {
