@@ -87,6 +87,20 @@ export function startScheduler(): void {
   }
 }
 
+/**
+ * Every enabled integration has its timer. A restart of the scheduler that
+ * failed halfway leaves them all cleared, and the board silently stops updating.
+ */
+export function schedulerRunning(): boolean {
+  try {
+    return listIntegrations().every(
+      (row) => !row.enabled || !INTEGRATIONS[row.type as IntegrationType] || timers.has(row.id),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function refreshIntegration(id: number): Promise<void> {
   try {
     await runFresh(id);

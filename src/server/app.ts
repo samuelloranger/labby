@@ -29,6 +29,7 @@ import {
   setSetting,
   updateIntegration,
 } from './db';
+import { readHealth } from './health';
 import { type C411Config, getC411Avatar } from './integrations/c411';
 import {
   containerLogs,
@@ -96,6 +97,14 @@ app.use('*', async (c, next) => {
     }
   }
   await next();
+});
+
+// Public even with login on (see PUBLIC_PATH in auth.ts), so it says which part
+// is failing and nothing about the setup.
+app.get('/healthz', async (c) => {
+  const health = await readHealth();
+  c.header('Cache-Control', 'no-store');
+  return c.json(health, health.ok ? 200 : 503);
 });
 
 app.get('/api/config', (c) => {
