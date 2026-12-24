@@ -3,6 +3,7 @@
 // (browsing) key off this map, so a name offered in the picker always renders.
 import {
   Activity,
+  ArrowUpDown,
   Bell,
   Book,
   Bookmark,
@@ -77,6 +78,7 @@ import {
 
 export const LUCIDE_ICONS: Record<string, typeof Box> = {
   activity: Activity,
+  'arrow-up-down': ArrowUpDown,
   bell: Bell,
   book: Book,
   'book-open': BookOpen,

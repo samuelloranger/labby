@@ -73,7 +73,9 @@
   const TURN_DOMAINS = new Set(['light', 'switch', 'fan', 'input_boolean', 'automation']);
   const ACTIVATE_DOMAINS = new Set(['scene', 'script']);
 
-  type Control = { action: string; label: string; text: string; pressed?: boolean };
+  // pressed = render a switch (state text is redundant for on/off domains);
+  // icon = render a compact icon button instead.
+  type Control = { action: string; label: string; pressed?: boolean; icon?: string };
 
   function controlFor(entity: HomeAssistantEntity): Control | null {
     if (entity.state === 'unavailable' || entity.state === 'unknown') return null;
@@ -82,15 +84,14 @@
       return {
         action: on ? 'turn_off' : 'turn_on',
         label: on ? `Turn off ${entity.name}` : `Turn on ${entity.name}`,
-        text: on ? 'Turn off' : 'Turn on',
         pressed: on,
       };
     }
     if (ACTIVATE_DOMAINS.has(entity.domain)) {
-      return { action: 'activate', label: `Activate ${entity.name}`, text: 'Activate' };
+      return { action: 'activate', label: `Activate ${entity.name}`, icon: 'play' };
     }
     if (entity.domain === 'cover') {
-      return { action: 'toggle', label: `Toggle ${entity.name}`, text: 'Toggle' };
+      return { action: 'toggle', label: `Toggle ${entity.name}`, icon: 'arrow-up-down' };
     }
     return null;
   }
@@ -164,20 +165,34 @@
         <div class="row" class:bad={entity.state === 'unavailable'} title={entity.entityId}>
           <Icon icon="lucide:{domainIcon(entity)}" fallback={domainIcon(entity)} size={20} />
           <span class="name">{entity.name}</span>
-          <span class="ha-state" use:pulseOnChange={entity.state}>
-            {displayState(entity)}{#if entity.unit} <span class="ha-unit">{entity.unit}</span>{/if}
-          </span>
-          {#if control}
+          {#if control?.pressed !== undefined}
             <button
               type="button"
-              class="ha-control"
+              class="ha-control ha-switch-btn"
               disabled={pendingId === entity.entityId}
               aria-label={control.label}
               aria-pressed={control.pressed}
               onclick={() => runControl(entity, control.action)}
             >
-              {control.text}
+              <span class="ha-track" class:on={control.pressed} aria-hidden="true" use:pulseOnChange={entity.state}>
+                <span class="ha-knob"></span>
+              </span>
             </button>
+          {:else}
+            <span class="ha-state" use:pulseOnChange={entity.state}>
+              {displayState(entity)}{#if entity.unit} <span class="ha-unit">{entity.unit}</span>{/if}
+            </span>
+            {#if control}
+              <button
+                type="button"
+                class="ha-control ha-icon-btn"
+                disabled={pendingId === entity.entityId}
+                aria-label={control.label}
+                onclick={() => runControl(entity, control.action)}
+              >
+                <Icon icon={`lucide:${control.icon}`} fallback={control.icon} size={15} />
+              </button>
+            {/if}
           {/if}
         </div>
       {/each}
@@ -214,30 +229,75 @@
   }
   .ha-control {
     flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     font-family: inherit;
-    font-size: 0.78rem;
-    font-weight: 600;
     color: var(--ink);
-    background: var(--glass-2);
-    border: 1px solid var(--glass-brd);
-    border-radius: var(--pill);
-    padding: 6px 12px;
     cursor: pointer;
-    white-space: nowrap;
   }
-  .ha-control:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent-ink);
+  .ha-control:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .ha-control:disabled {
     opacity: 0.5;
     cursor: wait;
   }
+  /* On/off switch: track + knob only (the button carries the accessible
+     name/pressed state); sized so compact paired rows keep room for names. */
+  .ha-switch-btn {
+    padding: 4px 2px;
+    background: none;
+    border: none;
+  }
+  .ha-track {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    flex: none;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 1px solid var(--glass-brd);
+    transition: background-color 0.18s var(--ease);
+  }
+  .ha-track.on {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .ha-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--ink-dim);
+    transition: transform 0.18s var(--ease);
+  }
+  .ha-track.on .ha-knob {
+    transform: translateX(16px);
+    background: #fff;
+  }
+  /* Activate (scene/script) and cover toggle: compact circular icon button. */
+  .ha-icon-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    background: var(--glass-2);
+    border: 1px solid var(--glass-brd);
+    border-radius: 50%;
+  }
+  .ha-icon-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent-ink);
+  }
   @media (max-width: 640px) {
-    /* 44px touch target on phone sizes (WCAG 2.5.8). */
+    /* 44px touch target on phone sizes (WCAG 2.5.8); the visual glyph
+       stays compact inside the larger hit area. */
     .ha-control {
+      min-width: 44px;
       min-height: 44px;
-      padding-inline: 16px;
     }
   }
 </style>
