@@ -558,6 +558,92 @@ e2eLocalOnly('Integration save failures surface inside the open dialog, not behi
   }
 }, 30_000);
 
+e2eLocalOnly('editing a field flagged by a save error dismisses it without stealing focus', async () => {
+  const existingName = 'Edit Fix E2E';
+  const fixedName = 'Edit Fix E2E XY';
+  const createRes = await fetch(`${BASE}/api/integrations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: existingName,
+      type: 'seerr',
+      enabled: true,
+      refreshSeconds: 60,
+      config: { url: 'http://127.0.0.1:5055', apiKey: 'e2e-key' },
+    }),
+  });
+  expect(createRes.status).toBe(200);
+
+  const page = await browser.newPage();
+  const bannerFocused = () =>
+    page.waitForFunction(() => document.activeElement?.classList.contains('form-error'), null, {
+      timeout: 10_000,
+    });
+  try {
+    await page.goto(`${BASE}/#settings`, { waitUntil: 'load' });
+    await page.locator('.type-pick', { hasText: 'Seerr' }).first().click();
+    const dialog = page.locator('dialog[open]');
+    await dialog.waitFor({ state: 'visible', timeout: 5_000 });
+    await dialog.locator('#int-name').fill(existingName);
+    await dialog.locator('#f-url').fill('http://127.0.0.1:5055');
+    await dialog.locator('#f-apiKey').fill('e2e-key');
+
+    // Duplicate name (409): banner + inline error show, focus goes to the banner.
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await dialog.locator('.form-error').waitFor({ state: 'visible', timeout: 10_000 });
+    await bannerFocused();
+
+    // Editing an unrelated field must not dismiss the still-relevant error.
+    await dialog.locator('#f-url').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('/x', { delay: 40 });
+    expect(await dialog.locator('.form-error').isVisible()).toBe(true);
+    expect(await dialog.locator('#err-name').isVisible()).toBe(true);
+
+    // Regression (#74): typing in the flagged field keeps every character,
+    // focus stays in the field, and the stale error clears.
+    await dialog.locator('#int-name').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' XY', { delay: 40 });
+    expect(await dialog.locator('#int-name').inputValue()).toBe(fixedName);
+    await page.waitForFunction(() => document.querySelector('.form-error') === null, null, {
+      timeout: 5_000,
+    });
+    expect(await dialog.locator('#err-name').count()).toBe(0);
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('int-name');
+
+    // Refresh past the timer max (400): a NEW save error focuses the banner
+    // again, and typing the fix keeps focus in the Refresh field.
+    await dialog.locator('#int-refresh').fill('2147484');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await dialog.locator('.form-error').waitFor({ state: 'visible', timeout: 10_000 });
+    expect(await dialog.locator('.form-error').innerText()).toContain('at most 2147483 seconds');
+    await bannerFocused();
+    await dialog.locator('#int-refresh').click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type('60', { delay: 40 });
+    expect(await dialog.locator('#int-refresh').inputValue()).toBe('60');
+    await page.waitForFunction(() => document.querySelector('.form-error') === null, null, {
+      timeout: 5_000,
+    });
+    expect(await dialog.locator('#err-refreshSeconds').count()).toBe(0);
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('int-refresh');
+
+    // Both fields fixed: saving now succeeds and closes the dialog.
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await dialog.waitFor({ state: 'detached', timeout: 10_000 });
+  } finally {
+    await page.close();
+    const rows = (await (await fetch(`${BASE}/api/integrations`)).json()) as Array<{
+      id: number;
+      name: string;
+    }>;
+    for (const row of rows.filter((r) => r.name === existingName || r.name === fixedName)) {
+      await fetch(`${BASE}/api/integrations/${row.id}`, { method: 'DELETE' });
+    }
+  }
+}, 30_000);
+
 e2e('C411 Progress shows XP, avatars, retained stars and nullable classes on desktop and phone', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const pageErrors: string[] = [];
