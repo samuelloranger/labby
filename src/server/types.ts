@@ -335,6 +335,26 @@ export type SabnzbdPayload = {
   slots: SabnzbdSlot[];
 };
 
+export type HomeAssistantEntity = {
+  entityId: string;
+  name: string;
+  state: string;
+  unit: string | null;
+  domain: string;
+  deviceClass?: string;
+};
+
+export type HomeAssistantPayload = {
+  entities: HomeAssistantEntity[];
+};
+
+// Sanitized entity list for the Manage Services picker (GET /api/states).
+// Not a ChannelPayload: it is a one-shot response, never pushed over SSE.
+export type HomeAssistantEntityListPayload = {
+  entities: HomeAssistantEntity[];
+  count: number;
+};
+
 export type Channel = string;
 
 export type IntegrationConfig = Record<string, unknown>;
@@ -356,4 +376,5 @@ export type ChannelPayload =
   | CalendarPayload
   | SpeedtestPayload
   | SiteWatcherPayload
+  | HomeAssistantPayload
   | SeerrPayload;

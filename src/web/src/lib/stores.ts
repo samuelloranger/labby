@@ -327,6 +327,19 @@ export type FeedData = {
 export type BookmarkLink = { title: string; url: string; icon?: string };
 export type BookmarksData = { links: BookmarkLink[] };
 
+export type HomeAssistantEntity = {
+  entityId: string;
+  name: string;
+  state: string;
+  unit: string | null;
+  domain: string;
+  deviceClass?: string;
+};
+
+export type HomeAssistantData = {
+  entities: HomeAssistantEntity[];
+};
+
 export type WidgetState<T> = {
   loading: boolean;
   error: string | null;

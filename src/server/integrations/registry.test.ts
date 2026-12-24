@@ -24,6 +24,7 @@ const ALL_TYPES: IntegrationType[] = [
   'speedtest',
   'sitewatcher',
   'bookmarks',
+  'homeassistant',
 ];
 
 const TYPES_WITH_ACTIONS: IntegrationType[] = [
@@ -34,6 +35,7 @@ const TYPES_WITH_ACTIONS: IntegrationType[] = [
   'adguard',
   'speedtest',
   'seerr',
+  'homeassistant',
 ];
 
 const TYPES_WITHOUT_ACTIONS: IntegrationType[] = ALL_TYPES.filter(
@@ -41,8 +43,8 @@ const TYPES_WITHOUT_ACTIONS: IntegrationType[] = ALL_TYPES.filter(
 );
 
 describe('INTEGRATIONS registry', () => {
-  it('has exactly 22 entries', () => {
-    expect(Object.keys(INTEGRATIONS).length).toBe(22);
+  it('has exactly 23 entries', () => {
+    expect(Object.keys(INTEGRATIONS).length).toBe(23);
   });
 
   it('every type has a truthy label', () => {
@@ -115,6 +117,13 @@ describe('INTEGRATIONS registry', () => {
     expect(typeof actions).toBe('object');
     expect(actions).not.toBeNull();
     expect(typeof actions!.run).toBe('function');
+  });
+
+  it('homeassistant has actions: turn_on, turn_off, toggle, activate', () => {
+    const actions = INTEGRATIONS.homeassistant.actions;
+    for (const name of ['turn_on', 'turn_off', 'toggle', 'activate'] as const) {
+      expect(typeof actions?.[name]).toBe('function');
+    }
   });
 
   it('seerr has action: approve and an allowApprove boolean field', () => {
@@ -201,6 +210,7 @@ describe('display-option fields', () => {
       'hackernews',
       'calendar',
       'sitewatcher',
+      'homeassistant',
     ] as const) {
       expect(INTEGRATIONS[t].fields.map((f) => f.key)).toContain('max');
     }
@@ -208,8 +218,8 @@ describe('display-option fields', () => {
 });
 
 describe('integrationTypes()', () => {
-  it('returns an array of 22 entries', () => {
-    expect(integrationTypes().length).toBe(22);
+  it('returns an array of 23 entries', () => {
+    expect(integrationTypes().length).toBe(23);
   });
 
   it('omits fetch and actions from entries', () => {

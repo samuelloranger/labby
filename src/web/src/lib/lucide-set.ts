@@ -3,6 +3,7 @@
 // (browsing) key off this map, so a name offered in the picker always renders.
 import {
   Activity,
+  ArrowUpDown,
   Bell,
   Book,
   Bookmark,
@@ -37,6 +38,7 @@ import {
   Key,
   LayoutDashboard,
   LayoutGrid,
+  Lightbulb,
   Link,
   List,
   Lock,
@@ -51,6 +53,7 @@ import {
   Package,
   Pause,
   Play,
+  Plug,
   Printer,
   Radio,
   Rss,
@@ -75,6 +78,7 @@ import {
 
 export const LUCIDE_ICONS: Record<string, typeof Box> = {
   activity: Activity,
+  'arrow-up-down': ArrowUpDown,
   bell: Bell,
   book: Book,
   'book-open': BookOpen,
@@ -109,6 +113,7 @@ export const LUCIDE_ICONS: Record<string, typeof Box> = {
   key: Key,
   'layout-dashboard': LayoutDashboard,
   'layout-grid': LayoutGrid,
+  lightbulb: Lightbulb,
   link: Link,
   list: List,
   lock: Lock,
@@ -123,6 +128,7 @@ export const LUCIDE_ICONS: Record<string, typeof Box> = {
   package: Package,
   pause: Pause,
   play: Play,
+  plug: Plug,
   printer: Printer,
   radio: Radio,
   rss: Rss,
