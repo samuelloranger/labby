@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Eye, EyeOff, Plus, Trash2 } from '@lucide/svelte';
+  import { tick, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import IconPicker from './IconPicker.svelte';
   import type { FieldDef, IntegrationRow, IntegrationTypeMeta } from '$lib/types';
@@ -81,9 +82,24 @@
   let nameInputEl = $state<HTMLInputElement | undefined>();
   let refreshInputEl = $state<HTMLInputElement | undefined>();
 
+  // React only to a NEW server error: reset the edited flags and focus the
+  // banner once, when saveError changes to a fresh value. The previous
+  // effect also read errorBannerEl, so editing the flagged field (which
+  // unmounts the banner) re-ran it, wiping editedSinceError and stealing
+  // focus back to the banner after the first keystroke. Reading anything
+  // but saveError here would re-subscribe this effect to those changes.
+  let handledSaveError: SaveError | null | undefined = undefined;
   $effect(() => {
-    editedSinceError = {};
-    if (saveError) errorBannerEl?.focus();
+    const current = saveError;
+    if (current === handledSaveError) return;
+    handledSaveError = current;
+    if (!current) return;
+    untrack(() => {
+      editedSinceError = {};
+    });
+    void tick().then(() => {
+      if (handledSaveError === current) errorBannerEl?.focus();
+    });
   });
 
   function fieldError(key: string): string | undefined {
