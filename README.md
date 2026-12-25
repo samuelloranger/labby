@@ -34,7 +34,7 @@ Writes sent by another website through your browser (cross-site requests) are al
 
 **Secrets encrypted at rest.** Integration secrets (API keys, tokens, passwords) are encrypted in `config/labby.db` with AES-256-GCM before being written. The master key comes from `LABBY_MASTER_KEY` (32 bytes, hex or base64) or, when unset, from a generated `config/master.key` (mode 600) — back that file up with your config volume, because losing it means re-entering your credentials. Existing installs are encrypted automatically on the first startup after updating.
 
-Backups (plaintext, including credentials) are written to `config/backups/` on the server, never returned in an API response.
+**Encrypted backups.** Backup files are written under `config/backups/` (mode 600) on the server, never returned in an API response. Secret fields are encrypted with AES-256-GCM using either the **instance key** (the same `LABBY_MASTER_KEY` or `config/master.key` — restoring requires that key) or a **passphrase** (key derived with scrypt and a per-file salt — restores on any host with the passphrase, which is never stored). Choose the method in the Backup panel. Old plaintext `version: 1` backups still restore.
 
 ## Quick start
 

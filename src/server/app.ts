@@ -5,14 +5,15 @@ import { compress } from 'hono/compress';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import { crossSiteGuard } from './auth';
-import { getConfigState, reloadConfig, saveThemeSettings } from './config/loader';
 import {
-  DashboardSchema,
-  DensitySchema,
-  LayoutSchema,
-  sanitizeDashboard,
-  ThemeSchema,
-} from './config/schema';
+  BackupRequestSchema,
+  buildBackup,
+  decryptBackup,
+  RestoreSchema,
+  unwrapRestoreBody,
+} from './backup';
+import { getConfigState, reloadConfig, saveThemeSettings } from './config/loader';
+import { DensitySchema, LayoutSchema, sanitizeDashboard, ThemeSchema } from './config/schema';
 import {
   clearMobileOrder,
   createIntegration,
@@ -447,6 +448,10 @@ app.get('/sw.js', serveStatic);
 
 // --- backup / restore ---
 app.post('/api/backup', async (c) => {
+  const request = BackupRequestSchema.safeParse(await c.req.json().catch(() => ({})));
+  if (!request.success) {
+    return c.json({ error: 'Invalid backup request' }, 400);
+  }
   const dashboardRaw = getSetting('dashboard');
   let dashboard: unknown = null;
   if (dashboardRaw) {
@@ -457,21 +462,29 @@ app.post('/api/backup', async (c) => {
     }
   }
   const exportedAt = new Date().toISOString();
-  const body = {
-    version: 1 as const,
-    exportedAt,
+  const method = request.data.method ?? 'instance-key';
+  const built = buildBackup({
     dashboard,
     integrations: listIntegrations(),
-  };
+    exportedAt,
+    method,
+    ...(request.data.passphrase !== undefined ? { passphrase: request.data.passphrase } : {}),
+  });
+  if (!built.ok) {
+    return c.json({ error: built.error }, built.code === 'missing_instance_key' ? 500 : 400);
+  }
   const backupDir = path.join(path.dirname(DB_PATH), 'backups');
   const filename = `labby-backup-${exportedAt.replace(/[:.]/g, '-')}.json`;
   const finalPath = path.join(backupDir, filename);
   const tempPath = `${finalPath}.tmp`;
   try {
     await mkdir(backupDir, { recursive: true });
-    await writeFile(tempPath, JSON.stringify(body, null, 2), { encoding: 'utf8', mode: 0o600 });
+    await writeFile(tempPath, JSON.stringify(built.payload, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
     await rename(tempPath, finalPath);
-    return c.json({ path: path.relative(process.cwd(), finalPath) });
+    return c.json({ path: path.relative(process.cwd(), finalPath), method });
   } catch {
     await unlink(tempPath).catch(() => {});
     return c.json({ error: 'Failed to write backup' }, 500);
@@ -526,42 +539,19 @@ function duplicateNameResponse(c: Context) {
   return c.json({ error: 'An integration with this name already exists', field: 'name' }, 409);
 }
 
-const RestoreSchema = z.object({
-  version: z.literal(1),
-  exportedAt: z.string().optional(),
-  // Export emits null when the dashboard row is missing/corrupt; accept it back.
-  dashboard: DashboardSchema.nullable(),
-  integrations: z.array(
-    z.object({
-      id: z.number().int(),
-      name: z.string(),
-      // Reject unknown types so a corrupt/hand-edited backup can't write rows
-      // the scheduler and UI will silently drop.
-      // Backups taken before the reelward -> rawkoon rename carry the old name.
-      type: z.preprocess((v) => (v === 'reelward' ? 'rawkoon' : v), z.enum(INTEGRATION_TYPES)),
-      config: z.record(z.string(), z.unknown()),
-      enabled: z.boolean(),
-      // Older versions stored any integer: restore an unusable value as the type default.
-      refreshSeconds: z
-        .number()
-        .int()
-        .nullable()
-        .transform((v) => (v !== null && (v < 1 || v > MAX_REFRESH_SECONDS) ? null : v)),
-      position: z.number().int().optional(),
-      // Backups from before the mobile order existed carry no field: those
-      // installs restore to "follow desktop" on phones, as they were.
-      mobilePosition: z.number().int().nullable().optional(),
-    }),
-  ),
-});
-
 app.post('/api/restore', async (c) => {
-  const json = await c.req.json().catch(() => null);
-  const parsed = RestoreSchema.safeParse(json);
+  const raw = await c.req.json().catch(() => null);
+  const unwrapped = unwrapRestoreBody(raw);
+  if (!unwrapped.ok) return c.json({ error: unwrapped.error }, 400);
+  const parsed = RestoreSchema.safeParse(unwrapped.backup);
   if (!parsed.success) {
     return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid backup file' }, 400);
   }
-  const { dashboard, integrations } = parsed.data;
+  const decrypted = decryptBackup(parsed.data, unwrapped.passphrase);
+  if (!decrypted.ok) {
+    return c.json({ error: decrypted.error, code: decrypted.code }, 400);
+  }
+  const { dashboard, integrations } = decrypted;
   // Atomic: integrations + dashboard land together or not at all, so a crash
   // mid-restore can't leave a half-applied (split-brain) state.
   db.transaction(() => {
@@ -570,7 +560,7 @@ app.post('/api/restore', async (c) => {
   })();
   await reloadConfig();
   startScheduler();
-  return c.json({ ok: true });
+  return c.json({ ok: true, method: decrypted.method });
 });
 
 // Unknown API paths must not fall through to the SPA shell (a 200 HTML page

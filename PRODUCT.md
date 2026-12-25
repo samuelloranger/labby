@@ -34,7 +34,7 @@ Second differentiator: **the browser never polls.** The server polls each integr
 - Runs behind a reverse proxy restricted to LAN or VPN. **There is no authentication** — anyone who can reach the app can read status and control every integrated service. This is a deliberate design decision, documented in the README.
 - Configured entirely in-app on the Manage Services page; no config file to hand-edit.
 - Config and service credentials live in SQLite at `config/labby.db`. `config/` must be writable by the container's uid or writes fail with `SQLITE_READONLY`.
-- Backups are written server-side to `config/backups/` in plaintext including credentials, and are never returned in an API response.
+- Backups are written server-side to `config/backups/` with secret fields encrypted (instance key or passphrase), and are never returned in an API response.
 
 ## Capabilities and Constraints
 
