@@ -15,6 +15,22 @@ function cleanup() {
   for (const r of listIntegrations().filter((r) => r.name.startsWith(TAG))) deleteIntegration(r.id);
 }
 
+async function snapshot() {
+  return {
+    version: 1,
+    dashboard: JSON.parse(await (await app.request('/api/config')).text()),
+    integrations: listIntegrations(),
+  };
+}
+
+async function restoreSnapshot(snapshotValue: unknown) {
+  await app.request('/api/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(snapshotValue),
+  });
+}
+
 test('replaceAllIntegrations wipes then restores rows preserving ids', () => {
   cleanup();
   // snapshot current rows so we can restore the DB after the test
@@ -50,8 +66,9 @@ test('replaceAllIntegrations wipes then restores rows preserving ids', () => {
   }
 });
 
-test('POST /api/backup writes complete JSON beside the database', async () => {
+test('POST /api/backup writes complete encrypted JSON beside the database', async () => {
   cleanup();
+  const original = await snapshot();
   const integration = createIntegration({
     name: `${TAG}secret`,
     type: 'qbittorrent',
@@ -61,26 +78,271 @@ test('POST /api/backup writes complete JSON beside the database', async () => {
   });
   let filePath: string | undefined;
   try {
-    const res = await app.request('/api/backup', { method: 'POST' });
+    const res = await app.request('/api/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: 'instance-key' }),
+    });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { path: string };
+    const body = (await res.json()) as { path: string; method: string };
+    expect(body.method).toBe('instance-key');
     expect(body.path).toMatch(/backups\/labby-backup-.*\.json$/);
     filePath = path.resolve(body.path);
-    const saved = JSON.parse(await readFile(filePath, 'utf8')) as {
+    const raw = await readFile(filePath, 'utf8');
+    expect(raw).not.toContain('stored-secret');
+    const saved = JSON.parse(raw) as {
       version: number;
       dashboard: unknown;
+      encryption: { method: string; keyCheck: string };
       integrations: Array<{ id: number; config: Record<string, unknown> }>;
     };
-    expect(saved.version).toBe(1);
+    expect(saved.version).toBe(2);
     expect(saved.dashboard).toBeDefined();
-    expect(saved.integrations.find((row) => row.id === integration.id)?.config.pass).toBe(
-      'stored-secret',
-    );
+    expect(saved.encryption.method).toBe('instance-key');
+    expect(saved.encryption.keyCheck).toMatch(/^enc:v1:/);
+    const pass = saved.integrations.find((row) => row.id === integration.id)?.config.pass;
+    expect(typeof pass).toBe('string');
+    expect(pass).not.toBe('stored-secret');
+    expect(String(pass).startsWith('enc:v1:')).toBe(true);
     expect((await stat(filePath)).mode & 0o777).toBe(0o600);
   } finally {
     if (filePath) await unlink(filePath).catch(() => {});
-    deleteIntegration(integration.id);
+    await restoreSnapshot(original);
+    cleanup();
   }
+});
+
+test('POST /api/backup without a body defaults to the instance key', async () => {
+  cleanup();
+  const original = await snapshot();
+  const integration = createIntegration({
+    name: `${TAG}default`,
+    type: 'radarr',
+    config: { apiKey: 'default-secret' },
+    enabled: false,
+    refreshSeconds: null,
+  });
+  let filePath: string | undefined;
+  try {
+    const res = await app.request('/api/backup', { method: 'POST' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { path: string; method: string };
+    expect(body.method).toBe('instance-key');
+    filePath = path.resolve(body.path);
+    const raw = await readFile(filePath, 'utf8');
+    expect(raw).not.toContain('default-secret');
+    const saved = JSON.parse(raw) as {
+      version: number;
+      encryption: { method: string };
+      integrations: Array<{ id: number; config: Record<string, unknown> }>;
+    };
+    expect(saved.version).toBe(2);
+    expect(saved.encryption.method).toBe('instance-key');
+    expect(saved.integrations.find((row) => row.id === integration.id)?.config.apiKey).not.toBe(
+      'default-secret',
+    );
+  } finally {
+    if (filePath) await unlink(filePath).catch(() => {});
+    await restoreSnapshot(original);
+    cleanup();
+  }
+});
+
+test('passphrase backup contains no readable credential or passphrase and round-trips', async () => {
+  cleanup();
+  const original = await snapshot();
+  const integration = createIntegration({
+    name: `${TAG}passphrase`,
+    type: 'qbittorrent',
+    config: { pass: 'backup-secret-pw' },
+    enabled: false,
+    refreshSeconds: null,
+  });
+  let filePath: string | undefined;
+  const passphrase = 'correct horse battery staple';
+  try {
+    const res = await app.request('/api/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: 'passphrase', passphrase }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { path: string; method: string };
+    expect(body.method).toBe('passphrase');
+    filePath = path.resolve(body.path);
+    const raw = await readFile(filePath, 'utf8');
+    expect(raw).not.toContain('backup-secret-pw');
+    expect(raw).not.toContain(passphrase);
+    const saved = JSON.parse(raw) as {
+      version: number;
+      encryption: {
+        method: string;
+        kdf: { name: string; N: number; r: number; p: number };
+        salt: string;
+        keyCheck: string;
+      };
+      integrations: Array<{ id: number; config: Record<string, unknown> }>;
+    };
+    expect(saved.version).toBe(2);
+    expect(saved.encryption.method).toBe('passphrase');
+    expect(saved.encryption.kdf).toEqual({ name: 'scrypt', N: 16384, r: 8, p: 1 });
+    expect(Buffer.from(saved.encryption.salt, 'base64url')).toHaveLength(16);
+    expect(saved.encryption.keyCheck).toMatch(/^enc:v1:/);
+    const encryptedPass = saved.integrations.find((row) => row.id === integration.id)?.config.pass;
+    expect(typeof encryptedPass).toBe('string');
+    expect(encryptedPass).not.toBe('backup-secret-pw');
+    expect(String(encryptedPass).startsWith('enc:v1:')).toBe(true);
+
+    // Wipe the integration, then prove missing/wrong passphrases change nothing.
+    deleteIntegration(integration.id);
+
+    const missing = await app.request('/api/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: raw,
+    });
+    expect(missing.status).toBe(400);
+    expect((await missing.json()) as { code: string }).toMatchObject({
+      code: 'passphrase_required',
+    });
+    expect(listIntegrations().some((r) => r.id === integration.id)).toBe(false);
+
+    const wrong = await app.request('/api/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup: saved, passphrase: 'not the passphrase' }),
+    });
+    expect(wrong.status).toBe(400);
+    const wrongBody = (await wrong.json()) as { code: string; error: string };
+    expect(wrongBody.code).toBe('invalid_passphrase');
+    expect(wrongBody.error).toContain('Incorrect passphrase');
+    expect(listIntegrations().some((r) => r.id === integration.id)).toBe(false);
+
+    const ok = await app.request('/api/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup: saved, passphrase }),
+    });
+    expect(ok.status).toBe(200);
+    expect((await ok.json()) as { method: string }).toMatchObject({ method: 'passphrase' });
+    expect(listIntegrations().find((r) => r.id === integration.id)?.config.pass).toBe(
+      'backup-secret-pw',
+    );
+  } finally {
+    if (filePath) await unlink(filePath).catch(() => {});
+    await restoreSnapshot(original);
+    cleanup();
+  }
+});
+
+test('instance-key backup round-trips with the same key and stays encrypted at rest', async () => {
+  cleanup();
+  const original = await snapshot();
+  const integration = createIntegration({
+    name: `${TAG}instance`,
+    type: 'radarr',
+    config: { url: 'http://radarr.local:7878', apiKey: 'instance-secret-key' },
+    enabled: false,
+    refreshSeconds: null,
+  });
+  let filePath: string | undefined;
+  try {
+    const res = await app.request('/api/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: 'instance-key' }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { path: string };
+    filePath = path.resolve(body.path);
+    const raw = await readFile(filePath, 'utf8');
+    expect(raw).not.toContain('instance-secret-key');
+    const saved = JSON.parse(raw) as { version: number; encryption: { method: string } };
+    expect(saved.version).toBe(2);
+    expect(saved.encryption.method).toBe('instance-key');
+
+    deleteIntegration(integration.id);
+    const restored = await app.request('/api/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: raw,
+    });
+    expect(restored.status).toBe(200);
+    expect((await restored.json()) as { method: string }).toMatchObject({ method: 'instance-key' });
+    const row = listIntegrations().find((r) => r.id === integration.id);
+    expect(row?.config.url).toBe('http://radarr.local:7878');
+    expect(row?.config.apiKey).toBe('instance-secret-key');
+  } finally {
+    if (filePath) await unlink(filePath).catch(() => {});
+    await restoreSnapshot(original);
+    cleanup();
+  }
+});
+
+test('a tampered encrypted secret fails restore and changes nothing', async () => {
+  cleanup();
+  const original = await snapshot();
+  const integration = createIntegration({
+    name: `${TAG}tamper`,
+    type: 'radarr',
+    config: { apiKey: 'original-secret' },
+    enabled: false,
+    refreshSeconds: null,
+  });
+  let filePath: string | undefined;
+  try {
+    const res = await app.request('/api/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: 'passphrase', passphrase: 'tamper passphrase' }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { path: string };
+    filePath = path.resolve(body.path);
+    const saved = JSON.parse(await readFile(filePath, 'utf8')) as {
+      integrations: Array<{ id: number; config: Record<string, unknown> }>;
+    };
+    const row = saved.integrations.find((r) => r.id === integration.id);
+    if (row) {
+      const parts = String(row.config.apiKey).split(':');
+      const cipher = parts.at(-1) ?? '';
+      parts[parts.length - 1] = `${cipher.startsWith('A') ? 'B' : 'A'}${cipher.slice(1)}`;
+      row.config.apiKey = parts.join(':');
+    }
+    const before = listIntegrations();
+    const tampered = await app.request('/api/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup: saved, passphrase: 'tamper passphrase' }),
+    });
+    expect(tampered.status).toBe(400);
+    expect((await tampered.json()) as { code: string }).toMatchObject({ code: 'decrypt_failed' });
+    expect(listIntegrations()).toEqual(before);
+  } finally {
+    if (filePath) await unlink(filePath).catch(() => {});
+    await restoreSnapshot(original);
+    cleanup();
+  }
+});
+
+test('POST /api/backup rejects invalid methods and a missing passphrase', async () => {
+  cleanup();
+  const badMethod = await app.request('/api/backup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'plaintext' }),
+  });
+  expect(badMethod.status).toBe(400);
+
+  const noPassphrase = await app.request('/api/backup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'passphrase', passphrase: '   ' }),
+  });
+  expect(noPassphrase.status).toBe(400);
+  expect((await noPassphrase.json()) as { error: string }).toMatchObject({
+    error: 'Enter a passphrase to encrypt this backup.',
+  });
 });
 
 test('GET /api/backup is not an export download', async () => {
@@ -105,12 +367,8 @@ test('POST /api/restore rejects a malformed payload with 400 and leaves the DB i
   expect(listIntegrations().length).toBe(before);
 });
 
-test('POST /api/restore round-trips a valid backup', async () => {
-  const original = {
-    version: 1,
-    dashboard: JSON.parse(await (await app.request('/api/config')).text()),
-    integrations: listIntegrations(),
-  };
+test('POST /api/restore round-trips a valid version 1 plaintext backup', async () => {
+  const original = await snapshot();
   try {
     const res = await app.request('/api/restore', {
       method: 'POST',
@@ -121,20 +379,12 @@ test('POST /api/restore round-trips a valid backup', async () => {
     expect(listIntegrations().length).toBe(original.integrations.length);
   } finally {
     // ensure DB returns to the original snapshot regardless
-    await app.request('/api/restore', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(original),
-    });
+    await restoreSnapshot(original);
   }
 });
 
 test('POST /api/restore turns an old backup refreshSeconds out of range into the default', async () => {
-  const original = {
-    version: 1,
-    dashboard: JSON.parse(await (await app.request('/api/config')).text()),
-    integrations: listIntegrations(),
-  };
+  const original = await snapshot();
   const old = {
     ...original,
     integrations: [
@@ -158,20 +408,12 @@ test('POST /api/restore turns an old backup refreshSeconds out of range into the
     expect(res.status).toBe(200);
     expect(listIntegrations().map((r) => r.refreshSeconds)).toEqual([null, null]);
   } finally {
-    await app.request('/api/restore', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(original),
-    });
+    await restoreSnapshot(original);
   }
 });
 
 test('POST /api/restore round-trips mobile positions and defaults old backups to following desktop', async () => {
-  const original = {
-    version: 1,
-    dashboard: JSON.parse(await (await app.request('/api/config')).text()),
-    integrations: listIntegrations(),
-  };
+  const original = await snapshot();
   const restore = (body: unknown) =>
     app.request('/api/restore', {
       method: 'POST',
@@ -213,16 +455,12 @@ test('POST /api/restore round-trips mobile positions and defaults old backups to
     }>;
     expect(exported.find((r) => r.id === 9101)?.mobilePosition).toBe(7);
   } finally {
-    await restore(original);
+    await restoreSnapshot(original);
   }
 });
 
 test('POST /api/restore accepts a backup holding the old reelward type', async () => {
-  const original = {
-    version: 1,
-    dashboard: JSON.parse(await (await app.request('/api/config')).text()),
-    integrations: listIntegrations(),
-  };
+  const original = await snapshot();
   const restore = (body: unknown) =>
     app.request('/api/restore', {
       method: 'POST',
@@ -238,6 +476,6 @@ test('POST /api/restore accepts a backup holding the old reelward type', async (
     const bad = await restore({ ...original, integrations: [{ ...row, type: 'nope' }] });
     expect(bad.status).toBe(400);
   } finally {
-    await restore(original);
+    await restoreSnapshot(original);
   }
 });

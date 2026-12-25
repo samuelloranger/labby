@@ -71,4 +71,9 @@ Service credentials are stored server-side in `config/labby.db`, encrypted at re
 
 ## Backups
 
-Backups (including stored credentials, in plain text) are written under `config/backups/` on the server. The browser only ever receives the file path, never the backup contents — back up that directory like you would `config/labby.db`.
+Backup files are written under `config/backups/` (mode 600) on the server. The browser only ever receives the file path, never the backup contents — back up that directory like you would `config/labby.db`. Secret fields are encrypted with AES-256-GCM before writing, using the method chosen at backup time:
+
+- **Instance key** — the same `LABBY_MASTER_KEY` or `config/master.key` that protects the database. Restoring requires that same key; a missing or different key fails with a clear error and changes nothing.
+- **Passphrase** — a key derived with scrypt and a random per-file salt. It restores on any host; the passphrase is never stored in the file, so losing it makes the backup unrecoverable. A wrong passphrase fails with a clear error and changes nothing.
+
+Non-secret settings such as URLs, service names and the dashboard layout remain readable in the file. Old plaintext `version: 1` backups still restore.

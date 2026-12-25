@@ -11,7 +11,7 @@ import { INTEGRATIONS, type IntegrationType } from './integrations/registry';
 // plaintext secret starts with it, so encryption stays idempotent, and values
 // written before this scheme decrypt to themselves (mixed states are safe).
 
-const ENC_PREFIX = 'enc:v1:';
+export const ENC_PREFIX = 'enc:v1:';
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
 
@@ -72,7 +72,7 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-function resolveMasterKey(): Buffer | null {
+function resolveMasterKey(create: boolean): Buffer | null {
   const envKey = process.env.LABBY_MASTER_KEY?.trim();
   if (envKey) {
     const key = decodeKeyMaterial(envKey);
@@ -108,6 +108,8 @@ function resolveMasterKey(): Buffer | null {
     return key;
   }
 
+  if (!create) return null;
+
   try {
     const key = randomBytes(KEY_BYTES);
     writeFileSync(KEY_PATH, `${key.toString('hex')}\n`, { mode: 0o600 });
@@ -134,9 +136,19 @@ let masterKey: Buffer | null | undefined;
 // Resolved on first use, then memoized — db.ts opens and migrates the database
 // at module load, and callers (tests included) need to be able to set
 // LABBY_MASTER_KEY after their imports but before the first secret is touched.
-function getMasterKey(): Buffer | null {
-  if (masterKey === undefined) masterKey = resolveMasterKey();
+export function getMasterKey(): Buffer | null {
+  if (masterKey === undefined) masterKey = resolveMasterKey(true);
   return masterKey;
+}
+
+/**
+ * Read an existing instance key without generating one. Restoring an
+ * instance-key backup on a host without the matching key must fail instead of
+ * minting a fresh key that cannot decrypt anything.
+ */
+export function getExistingMasterKey(): Buffer | null {
+  if (masterKey) return masterKey;
+  return resolveMasterKey(false);
 }
 
 /** @internal Test hook: forget the memoized key so the next use re-resolves it. */
@@ -146,9 +158,10 @@ export function resetMasterKeyForTests(): void {
 
 // --- Config-level helpers ---
 
-export function encryptConfig(
+function mapSecretFields(
   type: string,
   config: Record<string, unknown>,
+  transform: (value: string) => string | null,
 ): Record<string, unknown> {
   const def = INTEGRATIONS[type as IntegrationType];
   if (!def) return config;
@@ -156,39 +169,51 @@ export function encryptConfig(
   for (const field of def.fields) {
     if (!field.secret) continue;
     const value = config[field.key];
-    if (typeof value !== 'string' || !value || value.startsWith(ENC_PREFIX)) continue;
-    const key = getMasterKey();
-    if (!key) continue; // no usable master key — the value stays plaintext
+    if (typeof value !== 'string') continue;
+    const next = transform(value);
+    if (next === null || next === value) continue;
     if (out === null) out = { ...config };
-    out[field.key] = encryptWithKey(key, value);
+    out[field.key] = next;
   }
   return out ?? config;
+}
+
+export function encryptConfig(
+  type: string,
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  return mapSecretFields(type, config, (value) => {
+    if (!value || value.startsWith(ENC_PREFIX)) return null;
+    const key = getMasterKey();
+    if (!key) return null; // no usable master key — the value stays plaintext
+    return encryptWithKey(key, value);
+  });
+}
+
+/** Encrypt secret fields with an explicit key (backup encryption). */
+export function encryptConfigWithKey(
+  type: string,
+  config: Record<string, unknown>,
+  key: Buffer,
+): Record<string, unknown> {
+  return mapSecretFields(type, config, (value) => {
+    if (!value || value.startsWith(ENC_PREFIX)) return null;
+    return encryptWithKey(key, value);
+  });
 }
 
 export function decryptConfig(
   type: string,
   config: Record<string, unknown>,
 ): Record<string, unknown> {
-  const def = INTEGRATIONS[type as IntegrationType];
-  if (!def) return config;
-  let out: Record<string, unknown> | null = null;
-  for (const field of def.fields) {
-    if (!field.secret) continue;
-    const value = config[field.key];
-    if (typeof value !== 'string' || !value.startsWith(ENC_PREFIX)) continue;
-    if (isEncryptedBlank(value)) {
-      if (out === null) out = { ...config };
-      out[field.key] = '';
-      continue;
-    }
+  return mapSecretFields(type, config, (value) => {
+    if (!value.startsWith(ENC_PREFIX)) return null;
+    if (isEncryptedBlank(value)) return '';
     const key = getMasterKey();
-    if (!key) continue; // no usable master key — the stored value stays as-is
+    if (!key) return null; // no usable master key — the stored value stays as-is
     const plaintext = decryptWithKey(key, value);
-    if (plaintext === value) continue;
-    if (out === null) out = { ...config };
-    out[field.key] = plaintext;
-  }
-  return out ?? config;
+    return plaintext === value ? null : plaintext;
+  });
 }
 
 // --- Startup check ---

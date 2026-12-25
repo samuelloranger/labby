@@ -1016,9 +1016,11 @@ e2e('integration data endpoints stay 200 and serve a stable payload on repeat hi
 e2e('backup export stays in the server filesystem', async () => {
   const page = await browser.newPage();
   let method = '';
+  let body: unknown = null;
   await page.route('**/api/backup', async (route) => {
     method = route.request().method();
     if (method === 'POST') {
+      body = route.request().postDataJSON();
       await route.fulfill({
         contentType: 'application/json',
         body: JSON.stringify({ path: 'config/backups/labby-backup-test.json' }),
@@ -1032,9 +1034,103 @@ e2e('backup export stays in the server filesystem', async () => {
   await page.getByRole('button', { name: 'Export backup' }).click();
   await page.waitForTimeout(100);
   expect(method).toBe('POST');
+  expect(body).toEqual({ method: 'instance-key' });
   await page.getByText('Saved to config/backups/labby-backup-test.json').waitFor({ state: 'visible', timeout: 5_000 });
   expect(page.url()).toBe(`${BASE}/#settings`);
   await page.close();
+}, 30_000);
+
+e2e('passphrase backup sends the method and passphrase, and restore prompts for it', async () => {
+  const page = await browser.newPage();
+  let backupBody: unknown = null;
+  let restoreBody: unknown = null;
+  await page.route('**/api/backup', async (route) => {
+    backupBody = route.request().postDataJSON();
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ path: 'config/backups/labby-backup-test.json' }),
+    });
+  });
+  await page.route('**/api/restore', async (route) => {
+    restoreBody = route.request().postDataJSON();
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
+
+  try {
+    await page.goto(`${BASE}/#settings`, { waitUntil: 'load' });
+    await page.locator('input[name="backup-method"][value="passphrase"]').check();
+    await page.locator('#backup-passphrase').fill('correct horse battery staple');
+    await page.getByRole('button', { name: 'Export backup' }).click();
+    await page.getByText('Saved to config/backups/labby-backup-test.json').waitFor({ state: 'visible', timeout: 5_000 });
+    expect(backupBody).toEqual({
+      method: 'passphrase',
+      passphrase: 'correct horse battery staple',
+    });
+
+    const encrypted = {
+      version: 2,
+      exportedAt: '2026-01-01T00:00:00.000Z',
+      encryption: {
+        method: 'passphrase',
+        kdf: { name: 'scrypt', N: 16384, r: 8, p: 1 },
+        salt: 'AAAAAAAAAAAAAAAAAAAAAA',
+        keyCheck: 'enc:v1:test',
+      },
+      dashboard: {
+        title: 'Labby',
+        theme: { default: 'system', layout: 'masonry', density: 'compact', motion: false, glass: true },
+      },
+      integrations: [],
+    };
+    page.once('dialog', (dialog) => dialog.accept());
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'encrypted-backup.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(encrypted)),
+    });
+    await page.locator('dialog[open]').getByText('Restore encrypted backup').waitFor({ state: 'visible', timeout: 5_000 });
+    await page.locator('#restore-passphrase').fill('the backup passphrase');
+    await page.getByRole('button', { name: 'Restore backup' }).click();
+    await page.waitForTimeout(200);
+    expect(restoreBody).toEqual({
+      backup: encrypted,
+      passphrase: 'the backup passphrase',
+    });
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+e2e('a wrong backup passphrase shows an inline error and keeps the prompt open', async () => {
+  const page = await browser.newPage();
+  await page.route('**/api/restore', (route) =>
+    route.fulfill({
+      status: 400,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'Incorrect passphrase — the backup was not restored.', code: 'invalid_passphrase' }),
+    }),
+  );
+  try {
+    await page.goto(`${BASE}/#settings`, { waitUntil: 'load' });
+    const encrypted = {
+      version: 2,
+      encryption: { method: 'passphrase', kdf: { name: 'scrypt', N: 16384, r: 8, p: 1 }, salt: 'AAAAAAAAAAAAAAAAAAAAAA', keyCheck: 'enc:v1:test' },
+      dashboard: null,
+      integrations: [],
+    };
+    page.once('dialog', (dialog) => dialog.accept());
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'encrypted-backup.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(encrypted)),
+    });
+    await page.locator('#restore-passphrase').fill('wrong');
+    await page.getByRole('button', { name: 'Restore backup' }).click();
+    await page.getByRole('alert').filter({ hasText: 'Incorrect passphrase' }).waitFor({ state: 'visible', timeout: 5_000 });
+    expect(await page.locator('#restore-passphrase').isVisible()).toBe(true);
+  } finally {
+    await page.close();
+  }
 }, 30_000);
 
 e2e('Customize dialog traps focus, closes on Escape, and returns focus to its trigger', async () => {
