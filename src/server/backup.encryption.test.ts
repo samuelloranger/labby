@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -165,6 +165,42 @@ test('an instance-key backup restores with the same key and refuses a different 
     expect(existsSync(path.join(dirs[3], 'master.key'))).toBe(false);
   } finally {
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an instance-key backup fails with 500 when no instance key can be created', () => {
+  const dir = tempDir();
+  try {
+    // A dangling master.key symlink makes both existsSync() and the key-file
+    // write fail, so key resolution returns null instead of creating a key.
+    symlinkSync(path.join(dir, 'missing', 'master.key'), path.join(dir, 'master.key'));
+    const script = `
+      const { existsSync } = await import('node:fs');
+      const { app } = await import('./src/server/app.ts');
+      const res = await app.request('/api/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ method: 'instance-key' }),
+      });
+      console.log('RESULT=' + JSON.stringify({
+        status: res.status,
+        data: await res.json(),
+        backupsExist: existsSync(${JSON.stringify(path.join(dir, 'backups'))}),
+      }));
+      process.exit(0);
+    `;
+    const run = runIsolated(dir, script);
+    expect(run.code).toBe(0);
+    const result = resultOf<{
+      status: number;
+      data: { error?: string };
+      backupsExist: boolean;
+    }>(run);
+    expect(result.status).toBe(500);
+    expect(result.data.error).toContain('no instance key is available');
+    expect(result.backupsExist).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

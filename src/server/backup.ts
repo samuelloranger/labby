@@ -23,9 +23,43 @@ export type BackupMethod = 'instance-key' | 'passphrase';
 
 const SALT_BYTES = 16;
 const KEY_CHECK_PLAINTEXT = 'labby-backup-v2';
-const SCRYPT_N = 16384;
-const SCRYPT_R = 8;
-const SCRYPT_P = 1;
+
+// Backup KDF parameters are stored per file so old v2 backups keep restoring
+// after the creation cost is raised. Validation bounds untrusted files to a
+// sane memory/work budget (default N=2^17, r=8, p=1 is ~128 MiB).
+const SCRYPT_DEFAULT_KDF = { name: 'scrypt', N: 131072, r: 8, p: 1 } as const;
+const SCRYPT_MIN_N = 2 ** 14;
+const SCRYPT_MAX_N = 2 ** 20;
+const SCRYPT_MAX_R = 16;
+const SCRYPT_MAX_P = 4;
+const SCRYPT_MAX_MEMORY_COST = 2 ** 21; // N * r
+const SCRYPT_MAX_WORK_COST = 2 ** 22; // N * r * p
+
+const isPowerOfTwo = (value: number) => Number.isInteger(value) && (value & (value - 1)) === 0;
+
+const ScryptKdfSchema = z
+  .object({
+    name: z.literal('scrypt'),
+    N: z
+      .number()
+      .int()
+      .min(SCRYPT_MIN_N)
+      .max(SCRYPT_MAX_N)
+      .refine(isPowerOfTwo, 'KDF N must be a power of two'),
+    r: z.number().int().min(1).max(SCRYPT_MAX_R),
+    p: z.number().int().min(1).max(SCRYPT_MAX_P),
+  })
+  .refine((kdf) => kdf.N < 2 ** (16 * kdf.r), 'KDF N is too large for the block size')
+  .refine(
+    (kdf) => kdf.N * kdf.r <= SCRYPT_MAX_MEMORY_COST,
+    'KDF memory cost exceeds the supported range',
+  )
+  .refine(
+    (kdf) => kdf.N * kdf.r * kdf.p <= SCRYPT_MAX_WORK_COST,
+    'KDF work cost exceeds the supported range',
+  );
+
+export type ScryptKdf = z.infer<typeof ScryptKdfSchema>;
 
 const KeyCheckSchema = z.string().startsWith(ENC_PREFIX);
 const SaltSchema = z.string().refine((value) => {
@@ -43,12 +77,7 @@ const BackupEncryptionSchema = z.discriminatedUnion('method', [
   }),
   z.object({
     method: z.literal('passphrase'),
-    kdf: z.object({
-      name: z.literal('scrypt'),
-      N: z.literal(SCRYPT_N),
-      r: z.literal(SCRYPT_R),
-      p: z.literal(SCRYPT_P),
-    }),
+    kdf: ScryptKdfSchema,
     salt: SaltSchema,
     keyCheck: KeyCheckSchema,
   }),
@@ -123,8 +152,15 @@ export type BackupPayload = {
   integrations: IntegrationRow[];
 };
 
-function derivePassphraseKey(passphrase: string, salt: Buffer): Buffer {
-  return scryptSync(passphrase, salt, 32, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
+function derivePassphraseKey(passphrase: string, salt: Buffer, kdf: ScryptKdf): Buffer {
+  return scryptSync(passphrase, salt, 32, {
+    N: kdf.N,
+    r: kdf.r,
+    p: kdf.p,
+    // OpenSSL checks maxmem against ~2x the working memory; the schema bounds
+    // N * r so this cap stays finite.
+    maxmem: 256 * kdf.N * kdf.r,
+  });
 }
 
 function hasKeyCheck(key: Buffer, encryption: BackupEncryption): boolean {
@@ -193,10 +229,11 @@ export function buildBackup(args: {
       };
     }
     const salt = randomBytes(SALT_BYTES);
-    key = derivePassphraseKey(passphrase, salt);
+    const kdf = { ...SCRYPT_DEFAULT_KDF };
+    key = derivePassphraseKey(passphrase, salt, kdf);
     encryption = {
       method: 'passphrase',
-      kdf: { name: 'scrypt', N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P },
+      kdf,
       salt: salt.toString('base64url'),
       keyCheck: encryptWithKey(key, KEY_CHECK_PLAINTEXT),
     };
@@ -264,7 +301,11 @@ export function decryptBackup(payload: RestorePayload, passphrase?: string): Res
         code: 'passphrase_required',
       };
     }
-    key = derivePassphraseKey(passphrase, Buffer.from(encryption.salt, 'base64url'));
+    key = derivePassphraseKey(
+      passphrase,
+      Buffer.from(encryption.salt, 'base64url'),
+      encryption.kdf,
+    );
     if (!hasKeyCheck(key, encryption)) {
       return {
         ok: false,

@@ -1,13 +1,16 @@
 import { expect, test } from 'bun:test';
+import { randomBytes, scryptSync } from 'node:crypto';
 import { readFile, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { app } from './app';
+import { RestoreSchema } from './backup';
 import {
   createIntegration,
   deleteIntegration,
   listIntegrations,
   replaceAllIntegrations,
 } from './db';
+import { encryptConfigWithKey, encryptWithKey } from './secrets';
 
 const TAG = '__test_backup__';
 
@@ -185,7 +188,7 @@ test('passphrase backup contains no readable credential or passphrase and round-
     };
     expect(saved.version).toBe(2);
     expect(saved.encryption.method).toBe('passphrase');
-    expect(saved.encryption.kdf).toEqual({ name: 'scrypt', N: 16384, r: 8, p: 1 });
+    expect(saved.encryption.kdf).toEqual({ name: 'scrypt', N: 131072, r: 8, p: 1 });
     expect(Buffer.from(saved.encryption.salt, 'base64url')).toHaveLength(16);
     expect(saved.encryption.keyCheck).toMatch(/^enc:v1:/);
     const encryptedPass = saved.integrations.find((row) => row.id === integration.id)?.config.pass;
@@ -232,6 +235,117 @@ test('passphrase backup contains no readable credential or passphrase and round-
     if (filePath) await unlink(filePath).catch(() => {});
     await restoreSnapshot(original);
     cleanup();
+  }
+});
+
+test('a version 2 backup made with the old N=16384 scrypt cost still restores', async () => {
+  cleanup();
+  const original = await snapshot();
+  const passphrase = 'legacy passphrase';
+  const salt = randomBytes(16);
+  const kdf = { name: 'scrypt' as const, N: 16384, r: 8, p: 1 };
+  const key = scryptSync(passphrase, salt, 32, {
+    N: kdf.N,
+    r: kdf.r,
+    p: kdf.p,
+    maxmem: 256 * kdf.N * kdf.r,
+  });
+  const integration = createIntegration({
+    name: `${TAG}legacy`,
+    type: 'qbittorrent',
+    config: { pass: 'legacy-secret' },
+    enabled: false,
+    refreshSeconds: null,
+  });
+  try {
+    deleteIntegration(integration.id);
+    const oldBackup = {
+      version: 2,
+      exportedAt: '2026-01-01T00:00:00.000Z',
+      encryption: {
+        method: 'passphrase',
+        kdf,
+        salt: salt.toString('base64url'),
+        keyCheck: encryptWithKey(key, 'labby-backup-v2'),
+      },
+      dashboard: original.dashboard,
+      integrations: [
+        {
+          id: integration.id,
+          name: integration.name,
+          type: integration.type,
+          config: encryptConfigWithKey(integration.type, integration.config, key),
+          enabled: integration.enabled,
+          refreshSeconds: integration.refreshSeconds,
+          position: integration.position,
+          mobilePosition: integration.mobilePosition,
+        },
+      ],
+    };
+    const res = await app.request('/api/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup: oldBackup, passphrase }),
+    });
+    expect(res.status).toBe(200);
+    expect((await res.json()) as { ok: boolean; method: string }).toMatchObject({
+      ok: true,
+      method: 'passphrase',
+    });
+    expect(listIntegrations().find((r) => r.id === integration.id)?.config.pass).toBe(
+      'legacy-secret',
+    );
+  } finally {
+    await restoreSnapshot(original);
+    cleanup();
+  }
+});
+
+test('version 2 restore schema accepts bounded scrypt params and rejects unsafe ones', () => {
+  const base = {
+    version: 2 as const,
+    encryption: {
+      method: 'passphrase' as const,
+      kdf: { name: 'scrypt' as const, N: 131072, r: 8, p: 1 },
+      salt: 'AAAAAAAAAAAAAAAAAAAAAA',
+      keyCheck: 'enc:v1:test',
+    },
+    dashboard: null,
+    integrations: [],
+  };
+  expect(RestoreSchema.safeParse(base).success).toBe(true);
+  expect(
+    RestoreSchema.safeParse({
+      ...base,
+      encryption: { ...base.encryption, kdf: { name: 'scrypt', N: 16384, r: 8, p: 1 } },
+    }).success,
+  ).toBe(true);
+  expect(
+    RestoreSchema.safeParse({
+      ...base,
+      encryption: { ...base.encryption, kdf: { name: 'scrypt', N: 262144, r: 8, p: 1 } },
+    }).success,
+  ).toBe(true);
+
+  const unsafe = [
+    { N: 8192, r: 8, p: 1 }, // below the minimum cost
+    { N: 17000, r: 8, p: 1 }, // not a power of two
+    { N: 2 ** 21, r: 1, p: 1 }, // above the maximum N
+    { N: 131072, r: 0, p: 1 },
+    { N: 131072, r: 17, p: 1 },
+    { N: 131072, r: 8, p: 0 },
+    { N: 131072, r: 8, p: 5 },
+    { N: 65536, r: 1, p: 1 }, // N must stay below 2^(16*r)
+    { N: 262144, r: 16, p: 1 }, // memory cost above the cap
+    { N: 262144, r: 8, p: 4 }, // work cost above the cap
+  ];
+  for (const kdf of unsafe) {
+    expect(
+      RestoreSchema.safeParse({
+        ...base,
+        encryption: { ...base.encryption, kdf: { name: 'scrypt', ...kdf } },
+      }).success,
+    ).toBe(false);
   }
 });
 
@@ -317,6 +431,52 @@ test('a tampered encrypted secret fails restore and changes nothing', async () =
     });
     expect(tampered.status).toBe(400);
     expect((await tampered.json()) as { code: string }).toMatchObject({ code: 'decrypt_failed' });
+    expect(listIntegrations()).toEqual(before);
+  } finally {
+    if (filePath) await unlink(filePath).catch(() => {});
+    await restoreSnapshot(original);
+    cleanup();
+  }
+});
+
+test('a v2 backup with a plaintext credential is rejected as malformed and changes nothing', async () => {
+  cleanup();
+  const original = await snapshot();
+  const integration = createIntegration({
+    name: `${TAG}malformed`,
+    type: 'radarr',
+    config: { apiKey: 'plaintext-in-v2' },
+    enabled: false,
+    refreshSeconds: null,
+  });
+  let filePath: string | undefined;
+  try {
+    const res = await app.request('/api/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: 'instance-key' }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { path: string };
+    filePath = path.resolve(body.path);
+    const saved = JSON.parse(await readFile(filePath, 'utf8')) as {
+      integrations: Array<{ id: number; config: Record<string, unknown> }>;
+    };
+    const row = saved.integrations.find((r) => r.id === integration.id);
+    if (!row) throw new Error('exported integration row missing');
+    row.config.apiKey = 'plaintext-in-v2';
+    deleteIntegration(integration.id);
+    const before = listIntegrations();
+    const restored = await app.request('/api/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(saved),
+    });
+    expect(restored.status).toBe(400);
+    expect((await restored.json()) as { code: string; error: string }).toMatchObject({
+      code: 'malformed_backup',
+    });
+    expect(listIntegrations().some((r) => r.id === integration.id)).toBe(false);
     expect(listIntegrations()).toEqual(before);
   } finally {
     if (filePath) await unlink(filePath).catch(() => {});

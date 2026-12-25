@@ -20,6 +20,11 @@
   let method = $state<Method>('instance-key');
   let passphrase = $state('');
   let showPassphrase = $state(false);
+
+  function setMethod(next: Method) {
+    method = next;
+    showPassphrase = false;
+  }
   let importing = $state(false);
   let exporting = $state(false);
   let exportedPath = $state<string | null>(null);
@@ -164,7 +169,7 @@
         name="backup-method"
         value="instance-key"
         checked={method === 'instance-key'}
-        onchange={() => (method = 'instance-key')}
+        onchange={() => setMethod('instance-key')}
       />
       <span class="method-copy">
         <strong>Instance key</strong>
@@ -180,7 +185,7 @@
         name="backup-method"
         value="passphrase"
         checked={method === 'passphrase'}
-        onchange={() => (method = 'passphrase')}
+        onchange={() => setMethod('passphrase')}
       />
       <span class="method-copy">
         <strong>Passphrase</strong>

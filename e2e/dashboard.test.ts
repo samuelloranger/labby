@@ -1059,6 +1059,12 @@ e2e('passphrase backup sends the method and passphrase, and restore prompts for 
   try {
     await page.goto(`${BASE}/#settings`, { waitUntil: 'load' });
     await page.locator('input[name="backup-method"][value="passphrase"]').check();
+    await page.locator('#backup-passphrase').fill('visible-check');
+    await page.getByRole('button', { name: 'Show backup passphrase' }).click();
+    expect(await page.locator('#backup-passphrase').getAttribute('type')).toBe('text');
+    await page.locator('input[name="backup-method"][value="instance-key"]').check();
+    await page.locator('input[name="backup-method"][value="passphrase"]').check();
+    expect(await page.locator('#backup-passphrase').getAttribute('type')).toBe('password');
     await page.locator('#backup-passphrase').fill('correct horse battery staple');
     await page.getByRole('button', { name: 'Export backup' }).click();
     await page.getByText('Saved to config/backups/labby-backup-test.json').waitFor({ state: 'visible', timeout: 5_000 });
