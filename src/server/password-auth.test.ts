@@ -336,7 +336,7 @@ test('logout clears the cookie and invalidates the session server-side', async (
   const res = await login(app, PASSWORD);
   const cookie = sessionCookie(res);
 
-  const logout = await app.request('/auth/logout', { headers: { cookie } });
+  const logout = await app.request('/auth/logout', { method: 'POST', headers: { cookie } });
   expect(logout.status).toBe(200);
   expect(logout.headers.get('clear-site-data')).toBe('"cache"');
   const rawCookie = logout.headers.get('set-cookie') ?? '';
@@ -349,12 +349,23 @@ test('logout clears the cookie and invalidates the session server-side', async (
   expect(await page.text()).toMatch(/"kind":"password-login"|Sign in required/);
 });
 
-test('cross-site GET cannot log the password user out', async () => {
+test('cross-site GET cannot log the password user out without Fetch Metadata', async () => {
+  const app = passwordApp();
+  const res = await login(app, PASSWORD);
+  const cookie = sessionCookie(res);
+
+  const logout = await app.request('/auth/logout', { headers: { cookie } });
+  expect(await logout.text()).not.toMatch(/"kind":"signed-out"|Signed out/);
+  expect((await app.request('/api/data', { headers: { cookie } })).status).toBe(200);
+});
+
+test('cross-site POST cannot log the password user out', async () => {
   const app = passwordApp();
   const res = await login(app, PASSWORD);
   const cookie = sessionCookie(res);
 
   const logout = await app.request('/auth/logout', {
+    method: 'POST',
     headers: { cookie, 'sec-fetch-site': 'cross-site' },
   });
   expect(logout.status).toBe(403);

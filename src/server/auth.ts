@@ -578,7 +578,7 @@ function withOidcAuth(app: Hono, cfg: OidcAuthConfig): Hono {
       return authScreen(c, { kind: 'sign-in-failed' }, 400);
     }
   });
-  root.get('/auth/logout', (c) => oidcLogout(c, cfg));
+  root.post('/auth/logout', crossSiteGuard(), (c) => oidcLogout(c, cfg));
   root.use(oidcGate(cfg));
   root.get('/api/auth/me', async (c) => {
     const auth = await getAuth(c);
@@ -598,11 +598,7 @@ function withPasswordAuth(app: Hono, cfg: PasswordAuthConfig): Hono {
     return passwordLoginScreen(c, undefined, 200);
   });
   root.post('/auth/login', crossSiteGuard(), (c) => handlePasswordLogin(c, cfg, sessions, limiter));
-  root.get('/auth/logout', async (c) => {
-    const site = c.req.header('sec-fetch-site');
-    if (site === 'cross-site' || site === 'same-site') {
-      return c.json({ error: 'Cross-site request blocked' }, 403);
-    }
+  root.post('/auth/logout', crossSiteGuard(), async (c) => {
     sessions.clear();
     deleteCookie(c, PASSWORD_SESSION_COOKIE, { path: '/' });
     // Drops service-worker caches, including a cached index.html that inlines widget data.

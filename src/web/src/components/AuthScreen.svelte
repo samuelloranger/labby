@@ -20,7 +20,9 @@
     {#if screen.kind === 'forbidden'}
       <h1 id="auth-title">Not allowed</h1>
       <p class="auth-msg">Signed in as <b>{screen.user}</b>, which isn’t allowed to use this dashboard.</p>
-      <a class="settings-btn auth-btn" href="/auth/logout"><LogOut size={16} />Sign out</a>
+      <form method="post" action="/auth/logout">
+        <button class="settings-btn auth-btn" type="submit"><LogOut size={16} />Sign out</button>
+      </form>
     {:else if screen.kind === 'sign-in-failed'}
       <h1 id="auth-title">Sign-in didn't complete</h1>
       <p class="auth-msg">Something interrupted signing in. This can happen with several tabs open or an expired link.</p>

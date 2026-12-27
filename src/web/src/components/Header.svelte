@@ -350,9 +350,11 @@
     </button>
 
     {#if authUser}
-      <button class="iconbtn" onclick={() => (window.location.href = '/auth/logout')} aria-label="Sign out" title="Sign out">
-        <LogOut size={17} />
-      </button>
+      <form class="header-logout-form" method="post" action="/auth/logout">
+        <button class="iconbtn" type="submit" aria-label="Sign out" title="Sign out">
+          <LogOut size={17} />
+        </button>
+      </form>
     {/if}
   </div>
 </header>
@@ -430,6 +432,10 @@
 {/if}
 
 <style>
+  .header-logout-form {
+    margin: 0;
+  }
+
   .quick-theme {
     display: flex;
     align-items: center;
