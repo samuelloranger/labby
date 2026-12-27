@@ -75,11 +75,15 @@ export type PasswordAuthConfig = {
 
 export type AuthConfig = OidcAuthConfig | PasswordAuthConfig;
 
-const PASSWORD_MIN_LENGTH = 12;
+const PASSWORD_MIN_LENGTH = 15;
 const PASSWORD_SESSION_COOKIE = 'labby-session';
+const PASSWORD_SECURE_SESSION_COOKIE = '__Host-labby-session';
+const PASSWORD_LOGIN_BODY_LIMIT = 1024;
 const PASSWORD_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PASSWORD_SESSION_TTL_SECONDS = Math.floor(PASSWORD_SESSION_TTL_MS / 1000);
 const LOGIN_MAX_ATTEMPTS = 5;
+const LOGIN_GLOBAL_MAX_ATTEMPTS = 20;
+const LOGIN_MAX_CONCURRENT_CHECKS = 2;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_KEYS = 256;
 
@@ -159,6 +163,15 @@ function readOidcConfig(env: Env): OidcAuthConfig {
 }
 
 function isValidPasswordHash(hash: string): boolean {
+  const argon2 = hash.match(/^\$argon2id\$v=\d+\$m=(\d+),t=(\d+),p=(\d+)\$/);
+  const bcrypt = hash.match(/^\$2[aby]\$(\d{2})\$/);
+  const argon2IsStrongEnough =
+    argon2 !== null &&
+    Number(argon2[1]) >= 19_456 &&
+    Number(argon2[2]) >= 2 &&
+    Number(argon2[3]) >= 1;
+  const bcryptIsStrongEnough = bcrypt !== null && Number(bcrypt[1]) >= 12;
+  if (!argon2IsStrongEnough && !bcryptIsStrongEnough) return false;
   try {
     Bun.password.verifySync('labby-password-hash-check', hash);
     return true;
@@ -180,7 +193,7 @@ function readPasswordConfig(env: Env): PasswordAuthConfig {
   }
   let passwordHash: string;
   if (plain !== undefined) {
-    if (plain.length < PASSWORD_MIN_LENGTH) {
+    if (Array.from(plain).length < PASSWORD_MIN_LENGTH) {
       throw new Error(`LABBY_PASSWORD must be at least ${PASSWORD_MIN_LENGTH} characters`);
     }
     passwordHash = Bun.password.hashSync(plain, { algorithm: 'argon2id' });
@@ -268,7 +281,7 @@ async function authScreen(
   status: 200 | 400 | 401 | 403 | 429,
 ): Promise<Response> {
   const html = await readShell();
-  c.header('Cache-Control', 'no-cache');
+  c.header('Cache-Control', 'no-store');
   if (html) return c.html(renderShell(html, { authScreen: screen }), status);
   const text =
     screen.kind === 'forbidden'
@@ -304,11 +317,14 @@ export function createPasswordSessionStore(
 ): PasswordSessionStore {
   const ttlMs = opts.ttlMs ?? PASSWORD_SESSION_TTL_MS;
   const now = opts.now ?? Date.now;
-  let current: { token: string; expiresAt: number } | null = null;
+  let current: { tokenHash: string; expiresAt: number } | null = null;
   return {
     start() {
       const token = randomSecret();
-      current = { token, expiresAt: now() + ttlMs };
+      current = {
+        tokenHash: createHash('sha256').update(token).digest('hex'),
+        expiresAt: now() + ttlMs,
+      };
       return token;
     },
     verify(token) {
@@ -317,7 +333,8 @@ export function createPasswordSessionStore(
         current = null;
         return false;
       }
-      return safeEqual(token, current.token);
+      const tokenHash = createHash('sha256').update(token).digest('hex');
+      return safeEqual(tokenHash, current.tokenHash);
     },
     clear() {
       current = null;
@@ -333,6 +350,27 @@ export type LoginRateLimiter = {
   reset: (key: string) => void;
   size: () => number;
 };
+
+export type PasswordCheckGate = {
+  tryAcquire: () => boolean;
+  release: () => void;
+};
+
+export function createPasswordCheckGate(
+  maxConcurrent = LOGIN_MAX_CONCURRENT_CHECKS,
+): PasswordCheckGate {
+  let active = 0;
+  return {
+    tryAcquire() {
+      if (active >= maxConcurrent) return false;
+      active += 1;
+      return true;
+    },
+    release() {
+      active = Math.max(0, active - 1);
+    },
+  };
+}
 
 /**
  * Per-client failed-attempt limiter with a fixed window. The map is capped so
@@ -417,12 +455,63 @@ function retryMessage(seconds: number): string {
   return `Too many sign-in attempts. Try again in ${seconds} second${seconds === 1 ? '' : 's'}.`;
 }
 
-function verifyPassword(password: string, hash: string): boolean {
+async function verifyPassword(password: string, hash: string): Promise<boolean> {
   try {
-    return Bun.password.verifySync(password, hash);
+    return await Bun.password.verify(password, hash);
   } catch {
     return false;
   }
+}
+
+type PasswordFormResult =
+  | { kind: 'ok'; password: string }
+  | { kind: 'too-large' }
+  | { kind: 'invalid' };
+
+async function readPasswordForm(c: Context): Promise<PasswordFormResult> {
+  const contentType = c.req.header('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (contentType !== 'application/x-www-form-urlencoded') return { kind: 'invalid' };
+
+  const body = c.req.raw.body;
+  if (!body) return { kind: 'ok', password: '' };
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value: chunk } = await reader.read();
+      if (done) break;
+      length += chunk.byteLength;
+      if (length > PASSWORD_LOGIN_BODY_LIMIT) {
+        await reader.cancel();
+        return { kind: 'too-large' };
+      }
+      chunks.push(chunk);
+    }
+  } catch {
+    return { kind: 'invalid' };
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    const fields = new URLSearchParams(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return { kind: 'ok', password: fields.get('password') ?? '' };
+  } catch {
+    return { kind: 'invalid' };
+  }
+}
+
+function passwordSessionCookie(cfg: PasswordAuthConfig): string {
+  return cfg.publicUrl.startsWith('https://')
+    ? PASSWORD_SECURE_SESSION_COOKIE
+    : PASSWORD_SESSION_COOKIE;
 }
 
 async function passwordLoginScreen(
@@ -442,28 +531,56 @@ async function handlePasswordLogin(
   cfg: PasswordAuthConfig,
   sessions: PasswordSessionStore,
   limiter: LoginRateLimiter,
+  globalLimiter: LoginRateLimiter,
+  checkGate: PasswordCheckGate,
 ): Promise<Response> {
   const key = clientKey(c);
-  const before = limiter.check(key);
-  if (!before.allowed) {
-    c.header('Retry-After', String(before.retryAfterSeconds));
-    return passwordLoginScreen(c, retryMessage(before.retryAfterSeconds), 429);
+  const beforeClient = limiter.check(key);
+  const beforeAccount = globalLimiter.check('account');
+  let blocked: Extract<RateLimitResult, { allowed: false }> | null = null;
+  if (!beforeClient.allowed) blocked = beforeClient;
+  else if (!beforeAccount.allowed) blocked = beforeAccount;
+  if (blocked) {
+    c.header('Retry-After', String(blocked.retryAfterSeconds));
+    return passwordLoginScreen(c, retryMessage(blocked.retryAfterSeconds), 429);
   }
 
-  const body = await c.req.parseBody().catch(() => null);
-  const password = typeof body?.password === 'string' ? body.password : '';
-  if (!verifyPassword(password, cfg.passwordHash)) {
-    const after = limiter.fail(key);
-    if (!after.allowed) {
-      c.header('Retry-After', String(after.retryAfterSeconds));
-      return passwordLoginScreen(c, retryMessage(after.retryAfterSeconds), 429);
+  const form = await readPasswordForm(c);
+  if (form.kind === 'too-large') {
+    c.header('Cache-Control', 'no-store');
+    return c.text('Password request too large', 413);
+  }
+  if (form.kind === 'invalid') {
+    c.header('Cache-Control', 'no-store');
+    return c.text('Invalid login request', 400);
+  }
+  if (!checkGate.tryAcquire()) {
+    c.header('Retry-After', '1');
+    return passwordLoginScreen(c, 'Too many sign-in attempts. Try again in 1 second.', 429);
+  }
+  let passwordIsValid: boolean;
+  try {
+    passwordIsValid = await verifyPassword(form.password, cfg.passwordHash);
+  } finally {
+    checkGate.release();
+  }
+  if (!passwordIsValid) {
+    const afterClient = limiter.fail(key);
+    const afterAccount = globalLimiter.fail('account');
+    let blocked: Extract<RateLimitResult, { allowed: false }> | null = null;
+    if (!afterClient.allowed) blocked = afterClient;
+    else if (!afterAccount.allowed) blocked = afterAccount;
+    if (blocked) {
+      c.header('Retry-After', String(blocked.retryAfterSeconds));
+      return passwordLoginScreen(c, retryMessage(blocked.retryAfterSeconds), 429);
     }
     return passwordLoginScreen(c, 'Incorrect password.', 401);
   }
 
   limiter.reset(key);
+  globalLimiter.reset('account');
   const token = sessions.start();
-  setCookie(c, PASSWORD_SESSION_COOKIE, token, {
+  setCookie(c, passwordSessionCookie(cfg), token, {
     path: '/',
     httpOnly: true,
     sameSite: 'Lax',
@@ -474,11 +591,11 @@ async function handlePasswordLogin(
   return c.redirect('/', 303);
 }
 
-function passwordGate(sessions: PasswordSessionStore): MiddlewareHandler {
+function passwordGate(sessions: PasswordSessionStore, cookieName: string): MiddlewareHandler {
   return async (c, next) => {
     const path = c.req.path;
     if (PUBLIC_PATH.test(path)) return next();
-    const authed = sessions.verify(getCookie(c, PASSWORD_SESSION_COOKIE));
+    const authed = sessions.verify(getCookie(c, cookieName));
     if (path.startsWith('/api/')) {
       if (!authed) return c.json({ error: 'unauthenticated' }, 401);
       return next();
@@ -592,20 +709,28 @@ function withPasswordAuth(app: Hono, cfg: PasswordAuthConfig): Hono {
   const root = new Hono();
   const sessions = createPasswordSessionStore();
   const limiter = createLoginRateLimiter();
+  const globalLimiter = createLoginRateLimiter({
+    maxAttempts: LOGIN_GLOBAL_MAX_ATTEMPTS,
+    maxKeys: 1,
+  });
+  const checkGate = createPasswordCheckGate();
+  const cookieName = passwordSessionCookie(cfg);
 
   root.get('/auth/login', async (c) => {
-    if (sessions.verify(getCookie(c, PASSWORD_SESSION_COOKIE))) return c.redirect('/');
+    if (sessions.verify(getCookie(c, cookieName))) return c.redirect('/');
     return passwordLoginScreen(c, undefined, 200);
   });
-  root.post('/auth/login', crossSiteGuard(), (c) => handlePasswordLogin(c, cfg, sessions, limiter));
+  root.post('/auth/login', crossSiteGuard(), (c) =>
+    handlePasswordLogin(c, cfg, sessions, limiter, globalLimiter, checkGate),
+  );
   root.post('/auth/logout', crossSiteGuard(), async (c) => {
     sessions.clear();
-    deleteCookie(c, PASSWORD_SESSION_COOKIE, { path: '/' });
+    deleteCookie(c, cookieName, { path: '/', secure: cfg.publicUrl.startsWith('https://') });
     // Drops service-worker caches, including a cached index.html that inlines widget data.
     c.header('Clear-Site-Data', '"cache"');
     return authScreen(c, { kind: 'signed-out' }, 200);
   });
-  root.use(passwordGate(sessions));
+  root.use(passwordGate(sessions, cookieName));
   root.get('/api/auth/me', (c) => c.json({ name: 'Owner', email: '' }));
   root.route('/', app);
   return root;

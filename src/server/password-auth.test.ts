@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { app as realApp } from './app';
 import {
   createLoginRateLimiter,
+  createPasswordCheckGate,
   createPasswordSessionStore,
   type PasswordAuthConfig,
   readAuthConfig,
@@ -39,7 +40,7 @@ test('password login preserves literal whitespace and rejects a whitespace-only 
   const cfg = passwordConfig({ LABBY_PASSWORD: spaced, LABBY_URL: PUBLIC_URL });
   expect(Bun.password.verifySync(spaced, cfg.passwordHash)).toBe(true);
   expect(() => readAuthConfig({ LABBY_PASSWORD: '  ', LABBY_URL: PUBLIC_URL })).toThrow(
-    'LABBY_PASSWORD must be at least 12 characters',
+    'LABBY_PASSWORD must be at least 15 characters',
   );
 });
 
@@ -52,10 +53,30 @@ test('readAuthConfig hashes LABBY_PASSWORD at startup and never returns the plai
   expect(JSON.stringify(cfg)).not.toContain(PASSWORD);
 });
 
+test('readAuthConfig requires at least 15 Unicode characters for a plain password', () => {
+  expect(() => readAuthConfig({ LABBY_PASSWORD: '🟢'.repeat(14), LABBY_URL: PUBLIC_URL })).toThrow(
+    'LABBY_PASSWORD must be at least 15 characters',
+  );
+  expect(() =>
+    readAuthConfig({ LABBY_PASSWORD: '🟢'.repeat(15), LABBY_URL: PUBLIC_URL }),
+  ).not.toThrow();
+});
+
 test('readAuthConfig accepts a LABBY_PASSWORD_HASH', () => {
   const cfg = passwordConfig(HASH_ENV);
   expect(cfg.passwordHash).toBe(PASSWORD_HASH);
   expect(cfg.publicUrl).toBe(PUBLIC_URL);
+});
+
+test('readAuthConfig rejects weak or non-Argon2id precomputed password hashes', () => {
+  const weakArgon2 = Bun.password.hashSync(PASSWORD, {
+    algorithm: 'argon2id',
+    memoryCost: 8,
+    timeCost: 1,
+  });
+  expect(() => readAuthConfig({ LABBY_PASSWORD_HASH: weakArgon2, LABBY_URL: PUBLIC_URL })).toThrow(
+    'LABBY_PASSWORD_HASH',
+  );
 });
 
 test('readAuthConfig rejects invalid password configuration without echoing secrets', () => {
@@ -183,6 +204,19 @@ test('login rate limiter locks out, resets, expires, and bounds its map', () => 
   expect(limiter.check('k3').allowed).toBe(true);
 });
 
+test('password check gate caps concurrent hash verification and releases safely', () => {
+  const gate = createPasswordCheckGate(2);
+  expect(gate.tryAcquire()).toBe(true);
+  expect(gate.tryAcquire()).toBe(true);
+  expect(gate.tryAcquire()).toBe(false);
+  gate.release();
+  expect(gate.tryAcquire()).toBe(true);
+  gate.release();
+  gate.release();
+  gate.release();
+  expect(gate.tryAcquire()).toBe(true);
+});
+
 function stubApp() {
   const inner = new Hono();
   inner.get('/', (c) => c.text('index'));
@@ -219,11 +253,27 @@ async function login(
   });
 }
 
+async function loginFromAddress(app: Hono, password: string, address: string): Promise<Response> {
+  return app.request(
+    '/auth/login',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ password }).toString(),
+    },
+    {
+      server: {
+        requestIP: () => ({ address, family: 'IPv4', port: 12345 }),
+      },
+    },
+  );
+}
+
 function sessionCookie(res: Response): string {
   const raw = res.headers.get('set-cookie') ?? '';
-  const match = raw.match(/(?:^|,\s*)labby-session=([^;]+)/);
+  const match = raw.match(/(?:^|,\s*)((?:__Host-)?labby-session)=([^;]+)/);
   if (!match?.[1]) throw new Error(`no session cookie in: ${raw}`);
-  return `labby-session=${match[1]}`;
+  return `${match[1]}=${match[2]}`;
 }
 
 const originalConsole = {
@@ -243,11 +293,12 @@ test('password login issues a secure HttpOnly SameSite cookie and unlocks the ap
   expect(res.status).toBe(303);
   expect(res.headers.get('location')).toBe('/');
   const rawCookie = res.headers.get('set-cookie') ?? '';
-  expect(rawCookie).toContain('labby-session=');
+  expect(rawCookie).toContain('__Host-labby-session=');
   expect(rawCookie).toContain('Path=/');
   expect(rawCookie).toContain('HttpOnly');
   expect(rawCookie).toContain('SameSite=Lax');
   expect(rawCookie).toContain('Secure');
+  expect(rawCookie).not.toContain('Domain=');
   expect(rawCookie).toMatch(/Max-Age=604800/);
 
   const cookie = sessionCookie(res);
@@ -266,7 +317,27 @@ test('password login cookie omits Secure on http://localhost', async () => {
   const app = passwordApp({ publicUrl: 'http://localhost:8080' });
   const res = await login(app, PASSWORD);
   expect(res.status).toBe(303);
+  expect(res.headers.get('set-cookie') ?? '').toContain('labby-session=');
+  expect(res.headers.get('set-cookie') ?? '').not.toContain('__Host-');
   expect(res.headers.get('set-cookie') ?? '').not.toContain('Secure');
+});
+
+test('oversized password login bodies are rejected before password verification', async () => {
+  const app = passwordApp();
+  const res = await login(app, 'x'.repeat(2_000));
+  expect(res.status).toBe(413);
+  expect(res.headers.get('set-cookie')).toBeNull();
+});
+
+test('password login rejects non-form request bodies', async () => {
+  const app = passwordApp();
+  const res = await app.request('/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: PASSWORD }),
+  });
+  expect(res.status).toBe(400);
+  expect(res.headers.get('set-cookie')).toBeNull();
 });
 
 test('unauthenticated requests get the login screen for pages and 401 for API/SSE', async () => {
@@ -340,7 +411,7 @@ test('logout clears the cookie and invalidates the session server-side', async (
   expect(logout.status).toBe(200);
   expect(logout.headers.get('clear-site-data')).toBe('"cache"');
   const rawCookie = logout.headers.get('set-cookie') ?? '';
-  expect(rawCookie).toContain('labby-session=;');
+  expect(rawCookie).toMatch(/(?:__Host-)?labby-session=;/);
   expect(rawCookie).toMatch(/Max-Age=0/i);
   expect(await logout.text()).toMatch(/"kind":"signed-out"|Signed out/);
 
@@ -389,6 +460,17 @@ test('failed attempts are rate-limited with Retry-After, blocking even the right
   expect(blockedCorrect.headers.get('set-cookie')).toBeNull();
 });
 
+test('instance-wide login limit blocks distributed guesses across client addresses', async () => {
+  const app = passwordApp();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const res = await loginFromAddress(app, 'definitely-wrong-password', `192.0.2.${attempt + 1}`);
+    expect(res.status).toBe(attempt === 19 ? 429 : 401);
+  }
+  const correct = await loginFromAddress(app, PASSWORD, '192.0.2.99');
+  expect(correct.status).toBe(429);
+  expect(correct.headers.get('retry-after')).not.toBeNull();
+});
+
 test('a successful sign-in clears earlier failed attempts', async () => {
   const app = passwordApp();
   for (let i = 0; i < 4; i++) {
@@ -413,11 +495,11 @@ test('authenticated password session reaches the real app API and SSE stream', a
 });
 
 test('password login works with a bcrypt hash as well', async () => {
-  const bcryptHash = Bun.password.hashSync(PASSWORD, { algorithm: 'bcrypt' });
+  const bcryptHash = Bun.password.hashSync(PASSWORD, { algorithm: 'bcrypt', cost: 12 });
   const app = withAuth(stubApp(), cfg({ passwordHash: bcryptHash }));
   const res = await login(app, PASSWORD);
   expect(res.status).toBe(303);
-  expect(sessionCookie(res)).toContain('labby-session=');
+  expect(sessionCookie(res)).toMatch(/(?:__Host-)?labby-session=/);
 });
 
 test('config errors are logged without leaking password or hash', () => {

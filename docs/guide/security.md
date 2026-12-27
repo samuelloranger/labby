@@ -67,13 +67,16 @@ For installs without an OIDC provider, Labby can require a single password. Sett
 
 | Variable | Required | Description |
 |---|---|---|
-| `LABBY_PASSWORD` | one of | Plain password, at least 12 characters. Hashed with Argon2id at startup; never logged, persisted or sent to the browser. |
-| `LABBY_PASSWORD_HASH` | one of | Argon2id or bcrypt hash from `Bun.password.hash`. Generate one with Bun's `Bun.password.hash` and copy the `$argon2id$…` line. |
+| `LABBY_PASSWORD` | one of | Plain password, at least 15 characters. Hashed with Argon2id at startup; never logged, persisted or sent to the browser. Use a unique password-manager-generated passphrase. |
+| `LABBY_PASSWORD_HASH` | one of | Argon2id hash with at least 19 MiB / 2 iterations, or bcrypt with cost 12+. Generate one with Bun's `Bun.password.hash` and copy the hash line. |
 | `LABBY_URL` | yes | Public URL of Labby, origin only, e.g. `https://labby.example.com` (`http://` only on `localhost`) |
 
-- If any `LABBY_PASSWORD*` variable is set but the configuration is missing or invalid (short password, malformed hash, missing `LABBY_URL`), Labby refuses to start and never falls back to running without login. The 12-character minimum applies to `LABBY_PASSWORD`; a precomputed hash is accepted as-is.
-- Sessions are server-side, last 7 days and use an `HttpOnly`, `SameSite=Lax`, `Secure` (except on `localhost`) cookie. Signing in again rotates the session and invalidates the previous one; sign-out clears it. Restarting Labby signs you out.
-- Sign-in allows 5 failed attempts per client address per 15-minute window. The fifth failed attempt and later attempts (even with the correct password) return `429` with `Retry-After` until the window resets; a successful sign-in clears the counter. Behind a reverse proxy every request comes from the proxy's address, so the limit is effectively global.
+- If any `LABBY_PASSWORD*` variable is set but the configuration is missing or invalid (short password, malformed or weak hash, missing `LABBY_URL`), Labby refuses to start and never falls back to running without login. The 15-character minimum applies to `LABBY_PASSWORD`.
+- A hash cannot prove the strength of the original password. Generate `LABBY_PASSWORD_HASH` from a unique password-manager-generated passphrase of at least 15 characters too.
+- Sessions are server-side, last 7 days and use an `HttpOnly`, `SameSite=Lax`, `Secure` (except on `localhost`) cookie. On HTTPS the cookie uses the browser-enforced `__Host-` prefix. Signing in again rotates the session and invalidates the previous one; sign-out clears it. Restarting Labby signs you out.
+- Sign-in allows 5 failed attempts per client address and 20 failed attempts across the whole Labby instance per 15-minute window. The blocking attempt and later attempts (even with the correct password) return `429` with `Retry-After` until the window resets; a successful sign-in clears both counters. These counters are in memory and reset when Labby restarts. Behind a reverse proxy every request comes from the proxy's address, so all clients share the per-address bucket too.
+- Password request bodies are limited to 1 KiB. Password verification runs asynchronously and at most two hash checks run concurrently, so login bursts cannot queue unbounded expensive work on the server.
+- Password login does not add MFA. For internet-facing installs, prefer OIDC with MFA and put Labby behind a trusted TLS reverse proxy or VPN. The instance-wide throttle can temporarily lock out the single account, and its in-memory counters reset on restart.
 - The password and hash stay in the server process: they are never logged, returned to the browser, written to `config/` or included in backups.
 - Unauthenticated `/api` and SSE requests return `401`, exactly as with OIDC; scripts calling the API are not supported while login is on.
 - Cross-site writes are blocked by the same guard as the rest of Labby (see below).
