@@ -395,7 +395,7 @@ test('logout clears the session and goes to the provider end-session endpoint', 
   mockDiscovery();
   const app = withAuth(stubApp(), cfg());
   const cookie = await sessionCookie({ email: 'a@example.com' });
-  const res = await app.request('/auth/logout', { headers: { cookie } });
+  const res = await app.request('/auth/logout', { method: 'POST', headers: { cookie } });
   expect(res.status).toBe(302);
   const location = new URL(res.headers.get('location') ?? '');
   expect(location.origin + location.pathname).toBe('https://idp.example.com/logout');
@@ -408,7 +408,18 @@ test('logout clears the session and goes to the provider end-session endpoint', 
 test('logout without a provider end-session endpoint shows a signed-out page', async () => {
   const { end_session_endpoint: _drop, ...noEndSession } = DISCOVERY;
   mockDiscovery(noEndSession);
-  const res = await withAuth(stubApp(), cfg()).request('/auth/logout');
+  const res = await withAuth(stubApp(), cfg()).request('/auth/logout', { method: 'POST' });
   expect(res.status).toBe(200);
   expect(await res.text()).toMatch(/"kind":"signed-out"|Signed out/);
+});
+
+test('cross-site POST cannot log an OIDC user out', async () => {
+  const app = withAuth(stubApp(), cfg());
+  const res = await app.request('/auth/logout', {
+    method: 'POST',
+    headers: { 'sec-fetch-site': 'cross-site' },
+  });
+  expect(res.status).toBe(403);
+  expect(await res.json()).toEqual({ error: 'Cross-site request blocked' });
+  expect(res.headers.get('clear-site-data')).toBeNull();
 });
