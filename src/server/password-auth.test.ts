@@ -105,6 +105,63 @@ test('readAuthConfig rejects weak or non-Argon2id precomputed password hashes', 
   );
 });
 
+test('readAuthConfig rejects supplied hashes with oversized parameters', () => {
+  // Parameter ceilings are enforced before any verification allocates the
+  // claimed memory, so these strings need no valid salt/checksum.
+  for (const hash of [
+    '$argon2id$v=19$m=999999999,t=2,p=1$c2FsdA$aGFzaA',
+    '$argon2id$v=19$m=65536,t=99,p=1$c2FsdA$aGFzaA',
+    '$argon2id$v=19$m=65536,t=2,p=99$c2FsdA$aGFzaA',
+    '$2b$17$c2FsdHNhbHRzYWx0c2FsdA',
+    '$2b$31$c2FsdHNhbHRzYWx0c2FsdA',
+  ]) {
+    expect(() => readAuthConfig({ LABBY_PASSWORD_HASH: hash, LABBY_URL: PUBLIC_URL })).toThrow(
+      'LABBY_PASSWORD_HASH',
+    );
+  }
+});
+
+test('readAuthConfig trims copy-paste whitespace around LABBY_PASSWORD_HASH', () => {
+  const cfg = passwordConfig({
+    LABBY_PASSWORD_HASH: `  ${PASSWORD_HASH}\n`,
+    LABBY_URL: PUBLIC_URL,
+  });
+  expect(cfg.passwordHash).toBe(PASSWORD_HASH);
+});
+
+test('readAuthConfig rejects a plain password too long to submit through the login form', () => {
+  expect(() => readAuthConfig({ LABBY_PASSWORD: 'a'.repeat(257), LABBY_URL: PUBLIC_URL })).toThrow(
+    'LABBY_PASSWORD must be at most 256 characters',
+  );
+  expect(() =>
+    readAuthConfig({ LABBY_PASSWORD: 'a'.repeat(256), LABBY_URL: PUBLIC_URL }),
+  ).not.toThrow();
+});
+
+test('an empty LABBY_PASSWORD means login off, but warns instead of failing silently', () => {
+  const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(readAuthConfig({ LABBY_PASSWORD: '', LABBY_URL: PUBLIC_URL })).toBeNull();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(String(warnSpy.mock.calls[0]?.[0])).toContain('password login is OFF');
+  } finally {
+    warnSpy.mockRestore();
+  }
+});
+
+test('LABBY_TRUST_PROXY parses fail-closed and defaults off', () => {
+  expect(passwordConfig(PASSWORD_ENV).trustProxy).toBe(false);
+  expect(passwordConfig({ ...PASSWORD_ENV, LABBY_TRUST_PROXY: 'false' }).trustProxy).toBe(false);
+  expect(passwordConfig({ ...PASSWORD_ENV, LABBY_TRUST_PROXY: '0' }).trustProxy).toBe(false);
+  expect(passwordConfig({ ...PASSWORD_ENV, LABBY_TRUST_PROXY: 'true' }).trustProxy).toBe(true);
+  expect(passwordConfig({ ...PASSWORD_ENV, LABBY_TRUST_PROXY: '1' }).trustProxy).toBe(true);
+  expect(() => readAuthConfig({ ...PASSWORD_ENV, LABBY_TRUST_PROXY: 'treu' })).toThrow(
+    'LABBY_TRUST_PROXY',
+  );
+  // On its own it enables nothing.
+  expect(readAuthConfig({ LABBY_TRUST_PROXY: 'true', LABBY_URL: PUBLIC_URL })).toBeNull();
+});
+
 test('readAuthConfig rejects invalid password configuration without echoing secrets', () => {
   expect(() => readAuthConfig({ LABBY_PASSWORD: 'too-short', LABBY_URL: PUBLIC_URL })).toThrow(
     'LABBY_PASSWORD',
@@ -259,6 +316,7 @@ function cfg(over: Partial<PasswordAuthConfig> = {}): PasswordAuthConfig {
     mode: 'password',
     passwordHash: PASSWORD_HASH,
     publicUrl: PUBLIC_URL,
+    trustProxy: false,
     ...over,
   };
 }
@@ -468,6 +526,57 @@ test('cross-site POST cannot log the password user out', async () => {
   expect(logout.status).toBe(403);
   expect(await logout.json()).toEqual({ error: 'Cross-site request blocked' });
   expect((await app.request('/api/data', { headers: { cookie } })).status).toBe(200);
+});
+
+test('unauthenticated logout cannot kill the owner session', async () => {
+  const app = passwordApp();
+  const res = await login(app, PASSWORD);
+  const cookie = sessionCookie(res);
+  expect((await app.request('/api/data', { headers: { cookie } })).status).toBe(200);
+
+  // No cookie at all (curl sends no Origin/Sec-Fetch-Site and passes the
+  // cross-site guard by design), then a wrong cookie: same signed-out
+  // response, but the real session survives both.
+  const attempts: Record<string, string>[] = [{}, { cookie: '__Host-labby-session=wrong-token' }];
+  for (const headers of attempts) {
+    const logout = await app.request('/auth/logout', { method: 'POST', headers });
+    expect(logout.status).toBe(200);
+    expect(await logout.text()).toMatch(/"kind":"signed-out"|Signed out/);
+    expect((await app.request('/api/data', { headers: { cookie } })).status).toBe(200);
+  }
+
+  // The holder can still sign out for real.
+  const logout = await app.request('/auth/logout', { method: 'POST', headers: { cookie } });
+  expect(logout.status).toBe(200);
+  expect((await app.request('/api/data', { headers: { cookie } })).status).toBe(401);
+});
+
+test('LABBY_TRUST_PROXY keys the per-client throttle by forwarded client IP', async () => {
+  const app = passwordApp({ trustProxy: true });
+  const from = (ip: string) => login(app, 'wrong', { 'x-forwarded-for': `${ip}, 10.0.0.1` });
+  for (let i = 0; i < 4; i++) {
+    expect((await from('192.0.2.1')).status).toBe(401);
+  }
+  expect((await from('192.0.2.1')).status).toBe(429);
+  // A different forwarded client still has its own bucket.
+  expect((await from('192.0.2.2')).status).toBe(401);
+  expect((await login(app, PASSWORD, { 'x-forwarded-for': '192.0.2.2' })).status).toBe(303);
+});
+
+test('without LABBY_TRUST_PROXY, X-Forwarded-For cannot dodge the throttle', async () => {
+  const app = passwordApp();
+  for (let i = 0; i < 4; i++) {
+    expect((await login(app, 'wrong', { 'x-forwarded-for': `192.0.2.${i + 1}` })).status).toBe(401);
+  }
+  expect((await login(app, 'wrong', { 'x-forwarded-for': '192.0.2.99' })).status).toBe(429);
+});
+
+test('LABBY_TRUST_PROXY falls back to the socket bucket on a malformed header', async () => {
+  const app = passwordApp({ trustProxy: true });
+  for (let i = 0; i < 4; i++) {
+    expect((await login(app, 'wrong', { 'x-forwarded-for': 'not-an-ip' })).status).toBe(401);
+  }
+  expect((await login(app, 'wrong', { 'x-forwarded-for': 'also-not-an-ip' })).status).toBe(429);
 });
 
 test('failed attempts are rate-limited with Retry-After, blocking even the right password', async () => {

@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import {
   getAuth,
   getAuthorizationServer,
@@ -71,6 +72,12 @@ export type PasswordAuthConfig = {
   passwordHash: string;
   /** Public origin without trailing slash, e.g. https://labby.example.com */
   publicUrl: string;
+  /**
+   * Key the per-client login throttle by the first X-Forwarded-For entry
+   * instead of the socket address. Only safe behind a proxy that overwrites
+   * that header; off by default.
+   */
+  trustProxy: boolean;
 };
 
 export type AuthConfig = OidcAuthConfig | PasswordAuthConfig;
@@ -78,6 +85,15 @@ export type AuthConfig = OidcAuthConfig | PasswordAuthConfig;
 const PASSWORD_MIN_LENGTH_DEFAULT = 15;
 const PASSWORD_MIN_LENGTH_MIN = 12;
 const PASSWORD_MIN_LENGTH_MAX = 64;
+// The login body is capped at 1 KiB, so a longer passphrase could be
+// configured yet never typed. Reject it at startup instead.
+const PASSWORD_MAX_LENGTH = 256;
+// Ceilings for a supplied hash: floors stop weak hashes, ceilings stop a
+// crafted LABBY_PASSWORD_HASH from exhausting memory/CPU at boot and login.
+const ARGON2_MAX_MEMORY_KIB = 256 * 1024;
+const ARGON2_MAX_TIME_COST = 10;
+const ARGON2_MAX_PARALLELISM = 8;
+const BCRYPT_MAX_COST = 16;
 const PASSWORD_SESSION_COOKIE = 'labby-session';
 const PASSWORD_SECURE_SESSION_COOKIE = '__Host-labby-session';
 const PASSWORD_LOGIN_BODY_LIMIT = 1024;
@@ -167,13 +183,19 @@ function readOidcConfig(env: Env): OidcAuthConfig {
 function isValidPasswordHash(hash: string): boolean {
   const argon2 = hash.match(/^\$argon2id\$v=\d+\$m=(\d+),t=(\d+),p=(\d+)\$/);
   const bcrypt = hash.match(/^\$2[aby]\$(\d{2})\$/);
-  const argon2IsStrongEnough =
+  // Parameter bounds are checked before verifySync below, so an oversized
+  // hash is rejected without ever allocating its claimed memory.
+  const argon2InRange =
     argon2 !== null &&
     Number(argon2[1]) >= 19_456 &&
+    Number(argon2[1]) <= ARGON2_MAX_MEMORY_KIB &&
     Number(argon2[2]) >= 2 &&
-    Number(argon2[3]) >= 1;
-  const bcryptIsStrongEnough = bcrypt !== null && Number(bcrypt[1]) >= 12;
-  if (!argon2IsStrongEnough && !bcryptIsStrongEnough) return false;
+    Number(argon2[2]) <= ARGON2_MAX_TIME_COST &&
+    Number(argon2[3]) >= 1 &&
+    Number(argon2[3]) <= ARGON2_MAX_PARALLELISM;
+  const bcryptInRange =
+    bcrypt !== null && Number(bcrypt[1]) >= 12 && Number(bcrypt[1]) <= BCRYPT_MAX_COST;
+  if (!argon2InRange && !bcryptInRange) return false;
   try {
     Bun.password.verifySync('labby-password-hash-check', hash);
     return true;
@@ -199,10 +221,19 @@ function readPasswordMinLength(env: Env): number {
   return minLength;
 }
 
+function readTrustProxy(env: Env): boolean {
+  const raw = value(env, 'LABBY_TRUST_PROXY')?.toLowerCase();
+  if (raw === undefined || raw === 'false' || raw === '0') return false;
+  if (raw === 'true' || raw === '1') return true;
+  throw new Error('LABBY_TRUST_PROXY must be true or false');
+}
+
 function readPasswordConfig(env: Env): PasswordAuthConfig {
   const minPasswordLength = readPasswordMinLength(env);
+  // Plain passwords keep literal whitespace (it may be part of the
+  // passphrase); a hash never contains any, so trim copy-paste newlines.
   const plain = env.LABBY_PASSWORD || undefined;
-  const hash = env.LABBY_PASSWORD_HASH || undefined;
+  const hash = env.LABBY_PASSWORD_HASH?.trim() || undefined;
   if (plain !== undefined && hash !== undefined) {
     throw new Error('Set only one of LABBY_PASSWORD or LABBY_PASSWORD_HASH');
   }
@@ -213,8 +244,14 @@ function readPasswordConfig(env: Env): PasswordAuthConfig {
   }
   let passwordHash: string;
   if (plain !== undefined) {
-    if (Array.from(plain).length < minPasswordLength) {
+    const length = Array.from(plain).length;
+    if (length < minPasswordLength) {
       throw new Error(`LABBY_PASSWORD must be at least ${minPasswordLength} characters`);
+    }
+    if (length > PASSWORD_MAX_LENGTH) {
+      throw new Error(
+        `LABBY_PASSWORD must be at most ${PASSWORD_MAX_LENGTH} characters (the sign-in form cannot submit a longer one)`,
+      );
     }
     passwordHash = Bun.password.hashSync(plain, { algorithm: 'argon2id' });
   } else {
@@ -225,7 +262,12 @@ function readPasswordConfig(env: Env): PasswordAuthConfig {
     }
     passwordHash = hash as string;
   }
-  return { mode: 'password', passwordHash, publicUrl: readPublicUrl(env, 'password login') };
+  return {
+    mode: 'password',
+    passwordHash,
+    publicUrl: readPublicUrl(env, 'password login'),
+    trustProxy: readTrustProxy(env),
+  };
 }
 
 /**
@@ -248,6 +290,15 @@ export function readAuthConfig(env: Env): AuthConfig | null {
   }
   if (oidcEnabled) return readOidcConfig(env);
   if (passwordEnabled) return readPasswordConfig(env);
+  // Empty means off, exactly like the OIDC vars — compose interpolation
+  // (${LABBY_PASSWORD:-}) relies on it. But never silently: an operator who
+  // set the variable and forgot the value must see that login is off.
+  if (env.LABBY_PASSWORD === '' || env.LABBY_PASSWORD_HASH === '') {
+    console.warn(
+      'LABBY_PASSWORD/LABBY_PASSWORD_HASH is set but empty: password login is OFF. ' +
+        'Set a password or remove the variable.',
+    );
+  }
   return null;
 }
 
@@ -395,9 +446,9 @@ export function createPasswordCheckGate(
 /**
  * Per-client failed-attempt limiter with a fixed window. The map is capped so
  * an attacker cycling client keys cannot grow memory without bound.
- * shortcut: keyed by socket address, so behind a reverse proxy all clients share
- * one bucket and a restart clears counters; upgrade to trusted-proxy client IP
- * and shared storage if per-client limits behind a proxy matter.
+ * shortcut: keyed by socket address unless LABBY_TRUST_PROXY keys it by the
+ * forwarded client IP, and a restart clears counters; upgrade to shared
+ * storage if limits must survive restarts or replicas.
  */
 export function createLoginRateLimiter(
   opts: { maxAttempts?: number; windowMs?: number; maxKeys?: number; now?: () => number } = {},
@@ -457,9 +508,17 @@ export function createLoginRateLimiter(
   };
 }
 
-function clientKey(c: Context): string {
+function clientKey(c: Context, trustProxy: boolean): string {
+  if (trustProxy) {
+    // Only with LABBY_TRUST_PROXY: the operator guarantees a proxy in front
+    // that overwrites X-Forwarded-For, so its first entry is the real
+    // client. Anything unparseable falls back to the socket address.
+    const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+    if (forwarded && forwarded.length <= 45 && isIP(forwarded)) return forwarded;
+  }
   try {
-    // Deliberately not X-Forwarded-For: it is spoofable without a trusted-proxy config.
+    // Deliberately not X-Forwarded-For by default: it is spoofable without
+    // a trusted-proxy config.
     return getConnInfo(c).remote.address ?? 'unknown';
   } catch {
     // app.request() in tests has no Bun server; real Bun.serve always does.
@@ -554,7 +613,7 @@ async function handlePasswordLogin(
   globalLimiter: LoginRateLimiter,
   checkGate: PasswordCheckGate,
 ): Promise<Response> {
-  const key = clientKey(c);
+  const key = clientKey(c, cfg.trustProxy);
   const beforeClient = limiter.check(key);
   const beforeAccount = globalLimiter.check('account');
   let blocked: Extract<RateLimitResult, { allowed: false }> | null = null;
@@ -612,6 +671,9 @@ async function handlePasswordLogin(
 }
 
 function passwordGate(sessions: PasswordSessionStore, cookieName: string): MiddlewareHandler {
+  // ponytail: like OIDC, SSE auth is checked at connect; an open stream
+  // outlives logout/expiry/rotation until it reconnects. Closing streams on
+  // session clear needs a registry shared with app.ts's stream handler.
   return async (c, next) => {
     const path = c.req.path;
     if (PUBLIC_PATH.test(path)) return next();
@@ -744,7 +806,11 @@ function withPasswordAuth(app: Hono, cfg: PasswordAuthConfig): Hono {
     handlePasswordLogin(c, cfg, sessions, limiter, globalLimiter, checkGate),
   );
   root.post('/auth/logout', crossSiteGuard(), async (c) => {
-    sessions.clear();
+    // The session is global, so only its holder may end it: an
+    // unauthenticated POST (curl sends no Origin/Sec-Fetch-Site and passes
+    // the guard by design) must not sign the owner out. The response is
+    // the same either way, so it leaks nothing about session state.
+    if (sessions.verify(getCookie(c, cookieName))) sessions.clear();
     deleteCookie(c, cookieName, { path: '/', secure: cfg.publicUrl.startsWith('https://') });
     // Drops service-worker caches, including a cached index.html that inlines widget data.
     c.header('Clear-Site-Data', '"cache"');

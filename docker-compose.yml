@@ -21,4 +21,7 @@ services:
     #   LABBY_PASSWORD: at-least-15-characters
     #   # Optional: lower the default 15-character minimum (allowed: 12–64)
     #   LABBY_PASSWORD_MIN_LENGTH: "12"
+    #   # Behind a proxy that overwrites X-Forwarded-For (e.g. Caddy), key the
+    #   # sign-in throttle by client IP instead of the proxy address:
+    #   LABBY_TRUST_PROXY: "true"
     #   # or LABBY_PASSWORD_HASH: '$argon2id$...'
