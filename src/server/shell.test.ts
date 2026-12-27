@@ -40,6 +40,23 @@ test('auth screen shell carries the sign-in-failed marker', () => {
   );
 });
 
+test('auth screen shell carries the password-login marker and error', () => {
+  const out = renderShell(TEMPLATE, {
+    authScreen: { kind: 'password-login', error: 'Incorrect password.' },
+  });
+  expect(out).toContain(
+    '<script id="labby-auth-screen" type="application/json">{"kind":"password-login","error":"Incorrect password."}</script>',
+  );
+});
+
+test('password-login error escapes closing script tags', () => {
+  const out = renderShell(TEMPLATE, {
+    authScreen: { kind: 'password-login', error: '</script><script>alert(1)</script>' },
+  });
+  expect(out).not.toContain('</script><script>alert(1)');
+  expect(out).toContain('\\u003c/script>');
+});
+
 test('auth screen marker escapes provider-supplied names', () => {
   const out = renderShell(TEMPLATE, {
     authScreen: { kind: 'forbidden', user: '</script><script>alert(1)</script>' },

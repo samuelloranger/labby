@@ -12,9 +12,10 @@ function isLabbyApi(input: RequestInfo | URL, origin: string): boolean {
 }
 
 /**
- * With OIDC login on, an expired session turns every API call into a 401.
- * Reloading hits the gated page route, which redirects to the provider and
- * back. With login off Labby never answers 401, so this never fires.
+ * With login on (OIDC or password), an expired session turns every API call
+ * into a 401. Reloading hits the gated page route, which redirects to the
+ * provider or shows the sign-in screen. With login off Labby never answers
+ * 401, so this never fires.
  */
 export function reloadOnUnauthorized(win: AuthWindow = window): void {
   const original = win.fetch.bind(win);
@@ -39,7 +40,8 @@ export async function fetchAuthUser(): Promise<AuthUser | null> {
 export type AuthScreen =
   | { kind: 'forbidden'; user: string }
   | { kind: 'signed-out' }
-  | { kind: 'sign-in-failed' };
+  | { kind: 'sign-in-failed' }
+  | { kind: 'password-login'; error?: string };
 
 /**
  * The server serves "Not allowed" / "Signed out" through the normal shell with
@@ -51,11 +53,16 @@ export function readAuthScreen(
   const text = doc.getElementById('labby-auth-screen')?.textContent;
   if (!text) return null;
   try {
-    const value = JSON.parse(text) as { kind?: unknown; user?: unknown };
+    const value = JSON.parse(text) as { kind?: unknown; user?: unknown; error?: unknown };
     if (value.kind === 'signed-out') return { kind: 'signed-out' };
     if (value.kind === 'sign-in-failed') return { kind: 'sign-in-failed' };
     if (value.kind === 'forbidden') {
       return { kind: 'forbidden', user: typeof value.user === 'string' ? value.user : '' };
+    }
+    if (value.kind === 'password-login') {
+      return typeof value.error === 'string' && value.error
+        ? { kind: 'password-login', error: value.error }
+        : { kind: 'password-login' };
     }
   } catch {
     // malformed marker → treat as a normal page

@@ -11,10 +11,16 @@ async function main() {
   try {
     auth = readAuthConfig(process.env);
   } catch (err) {
-    console.error(`OIDC config error: ${(err as Error).message}`);
+    console.error(`Auth config error: ${(err as Error).message}`);
     process.exit(1);
   }
-  console.log(auth ? `OIDC login enabled (issuer ${auth.issuer})` : 'OIDC login disabled');
+  console.log(
+    auth?.mode === 'oidc'
+      ? `OIDC login enabled (issuer ${auth.issuer})`
+      : auth
+        ? 'Password login enabled'
+        : 'Login disabled',
+  );
 
   console.log('Loading config from SQLite database');
 

@@ -6,12 +6,22 @@ services:
       - "8080:8080"
     volumes:
       - ./config:/app/config
-    # Optional OIDC login — see docs/guide/security.md. Leave unset to keep login off.
+    # Optional login — see docs/guide/security.md. Leave unset to keep login off.
+    # Use either OIDC or password login, not both.
     # environment:
     #   LABBY_URL: https://labby.example.com
+    #   # OIDC:
     #   LABBY_OIDC_ISSUER: https://auth.example.com/application/o/labby/
     #   LABBY_OIDC_CLIENT_ID: labby
     #   LABBY_OIDC_CLIENT_SECRET: change-me
     #   LABBY_OIDC_SESSION_SECRET: at-least-32-random-characters-here
     #   LABBY_OIDC_SCOPES: openid email profile offline_access  # Authelia: drop offline_access, see docs
     #   LABBY_OIDC_ALLOWED_GROUPS: admins
+    #   # Or password login:
+    #   LABBY_PASSWORD: at-least-15-characters
+    #   # Optional: lower the default 15-character minimum (allowed: 12–64)
+    #   LABBY_PASSWORD_MIN_LENGTH: "12"
+    #   # Behind a proxy that overwrites X-Forwarded-For (e.g. Caddy), key the
+    #   # sign-in throttle by client IP instead of the proxy address:
+    #   LABBY_TRUST_PROXY: "true"
+    #   # or LABBY_PASSWORD_HASH: '$argon2id$...'

@@ -9,7 +9,8 @@ const INDEX_PATH = path.join(process.cwd(), 'src', 'web', 'dist', 'index.html');
 export type AuthScreen =
   | { kind: 'forbidden'; user: string }
   | { kind: 'signed-out' }
-  | { kind: 'sign-in-failed' };
+  | { kind: 'sign-in-failed' }
+  | { kind: 'password-login'; error?: string };
 
 function themeFromConfig(): string {
   const config = getConfig();

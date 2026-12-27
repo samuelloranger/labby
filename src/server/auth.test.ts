@@ -3,13 +3,18 @@ import { Hono } from 'hono';
 import { sign } from 'hono/jwt';
 import { app as realApp } from './app';
 import {
-  type AuthConfig,
   claimsHook,
   crossSiteGuard,
   isAllowed,
+  type OidcAuthConfig,
   readAuthConfig,
   withAuth,
 } from './auth';
+
+function oidcConfig(env: Record<string, string | undefined>): OidcAuthConfig | null {
+  const cfg = readAuthConfig(env);
+  return cfg?.mode === 'oidc' ? cfg : null;
+}
 
 const FULL = {
   LABBY_OIDC_ISSUER: 'https://idp.example.com/application/o/labby/',
@@ -28,7 +33,7 @@ test('readAuthConfig treats blank LABBY_OIDC_* values as unset', () => {
 });
 
 test('readAuthConfig parses a full config with defaults', () => {
-  const cfg = readAuthConfig(FULL);
+  const cfg = oidcConfig(FULL);
   expect(cfg).not.toBeNull();
   expect(cfg?.issuer).toBe(FULL.LABBY_OIDC_ISSUER);
   expect(cfg?.clientId).toBe('labby');
@@ -41,7 +46,7 @@ test('readAuthConfig parses a full config with defaults', () => {
 });
 
 test('readAuthConfig generates a different random session secret per call', () => {
-  expect(readAuthConfig(FULL)?.sessionSecret).not.toBe(readAuthConfig(FULL)?.sessionSecret);
+  expect(oidcConfig(FULL)?.sessionSecret).not.toBe(oidcConfig(FULL)?.sessionSecret);
 });
 
 test('readAuthConfig names each missing required variable', () => {
@@ -77,7 +82,7 @@ test('readAuthConfig rejects a plain-http LABBY_URL outside localhost', () => {
 });
 
 test('readAuthConfig allows a plain-http LABBY_URL on localhost', () => {
-  const cfg = readAuthConfig({ ...FULL, LABBY_URL: 'http://localhost:8080' });
+  const cfg = oidcConfig({ ...FULL, LABBY_URL: 'http://localhost:8080' });
   expect(cfg?.publicUrl).toBe('http://localhost:8080');
 });
 
@@ -86,13 +91,11 @@ test('readAuthConfig rejects a short session secret and keeps a valid one', () =
     'LABBY_OIDC_SESSION_SECRET',
   );
   const secret = 'x'.repeat(32);
-  expect(readAuthConfig({ ...FULL, LABBY_OIDC_SESSION_SECRET: secret })?.sessionSecret).toBe(
-    secret,
-  );
+  expect(oidcConfig({ ...FULL, LABBY_OIDC_SESSION_SECRET: secret })?.sessionSecret).toBe(secret);
 });
 
 test('readAuthConfig parses allowlists and scopes', () => {
-  const cfg = readAuthConfig({
+  const cfg = oidcConfig({
     ...FULL,
     LABBY_OIDC_SCOPES: 'openid email groups',
     LABBY_OIDC_ALLOWED_EMAILS: ' Alice@Example.com, ,bob@example.com ',
@@ -160,8 +163,9 @@ test('crossSiteGuard never blocks GET', async () => {
 const SECRET = 's'.repeat(32);
 const ISSUER = 'https://idp.example.com/app/';
 
-function cfg(over: Partial<AuthConfig> = {}): AuthConfig {
+function cfg(over: Partial<OidcAuthConfig> = {}): OidcAuthConfig {
   return {
+    mode: 'oidc',
     issuer: ISSUER,
     clientId: 'labby',
     clientSecret: 'secret',
@@ -391,7 +395,7 @@ test('logout clears the session and goes to the provider end-session endpoint', 
   mockDiscovery();
   const app = withAuth(stubApp(), cfg());
   const cookie = await sessionCookie({ email: 'a@example.com' });
-  const res = await app.request('/auth/logout', { headers: { cookie } });
+  const res = await app.request('/auth/logout', { method: 'POST', headers: { cookie } });
   expect(res.status).toBe(302);
   const location = new URL(res.headers.get('location') ?? '');
   expect(location.origin + location.pathname).toBe('https://idp.example.com/logout');
@@ -404,7 +408,18 @@ test('logout clears the session and goes to the provider end-session endpoint', 
 test('logout without a provider end-session endpoint shows a signed-out page', async () => {
   const { end_session_endpoint: _drop, ...noEndSession } = DISCOVERY;
   mockDiscovery(noEndSession);
-  const res = await withAuth(stubApp(), cfg()).request('/auth/logout');
+  const res = await withAuth(stubApp(), cfg()).request('/auth/logout', { method: 'POST' });
   expect(res.status).toBe(200);
   expect(await res.text()).toMatch(/"kind":"signed-out"|Signed out/);
+});
+
+test('cross-site POST cannot log an OIDC user out', async () => {
+  const app = withAuth(stubApp(), cfg());
+  const res = await app.request('/auth/logout', {
+    method: 'POST',
+    headers: { 'sec-fetch-site': 'cross-site' },
+  });
+  expect(res.status).toBe(403);
+  expect(await res.json()).toEqual({ error: 'Cross-site request blocked' });
+  expect(res.headers.get('clear-site-data')).toBeNull();
 });

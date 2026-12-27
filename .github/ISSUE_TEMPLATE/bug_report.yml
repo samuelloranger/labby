@@ -62,6 +62,7 @@ body:
       options:
         - "Off (default — behind a LAN/VPN proxy)"
         - OIDC login enabled
+        - Password login enabled
         - Other auth at the reverse proxy (forward-auth, …)
     validations:
       required: true
