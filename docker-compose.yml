@@ -19,4 +19,6 @@ services:
     #   LABBY_OIDC_ALLOWED_GROUPS: admins
     #   # Or password login:
     #   LABBY_PASSWORD: at-least-15-characters
+    #   # Optional: lower the default 15-character minimum (allowed: 12–64)
+    #   LABBY_PASSWORD_MIN_LENGTH: "12"
     #   # or LABBY_PASSWORD_HASH: '$argon2id$...'

@@ -30,7 +30,7 @@ A self-hosted homelab dashboard — lightweight like [Glance](https://github.com
 
 **Optional OIDC login.** Set `LABBY_OIDC_ISSUER`, `LABBY_OIDC_CLIENT_ID`, `LABBY_OIDC_CLIENT_SECRET` and `LABBY_URL` and Labby requires sign-in through any OpenID Connect provider (Authentik, Authelia, Keycloak, Pocket ID, …). Requires HTTPS. See the [security guide](docs/guide/security.md) for provider setup and the optional email/group allowlist.
 
-**Optional password login.** For installs without an OIDC provider, set `LABBY_PASSWORD` (15+ characters) or `LABBY_PASSWORD_HASH` and `LABBY_URL` to require a single-user password. Off by default, rate-limited, and refuses to start on invalid or conflicting configuration — see the [security guide](docs/guide/security.md#password-login-optional).
+**Optional password login.** For installs without an OIDC provider, set `LABBY_PASSWORD` (15+ characters by default) or `LABBY_PASSWORD_HASH` and `LABBY_URL` to require a single-user password. Set `LABBY_PASSWORD_MIN_LENGTH` to tune the plain-password minimum from 12 to 64. Off by default, rate-limited, and refuses to start on invalid or conflicting configuration — see the [security guide](docs/guide/security.md#password-login-optional).
 
 Writes sent by another website through your browser (cross-site requests) are always rejected.
 

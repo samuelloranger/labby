@@ -53,13 +53,39 @@ test('readAuthConfig hashes LABBY_PASSWORD at startup and never returns the plai
   expect(JSON.stringify(cfg)).not.toContain(PASSWORD);
 });
 
-test('readAuthConfig requires at least 15 Unicode characters for a plain password', () => {
+test('readAuthConfig defaults to a 15-character Unicode minimum for a plain password', () => {
   expect(() => readAuthConfig({ LABBY_PASSWORD: '🟢'.repeat(14), LABBY_URL: PUBLIC_URL })).toThrow(
     'LABBY_PASSWORD must be at least 15 characters',
   );
   expect(() =>
     readAuthConfig({ LABBY_PASSWORD: '🟢'.repeat(15), LABBY_URL: PUBLIC_URL }),
   ).not.toThrow();
+});
+
+test('readAuthConfig allows a configured password minimum from 12 to 64 characters', () => {
+  expect(() =>
+    readAuthConfig({
+      LABBY_PASSWORD: 'a'.repeat(11),
+      LABBY_PASSWORD_MIN_LENGTH: '12',
+      LABBY_URL: PUBLIC_URL,
+    }),
+  ).toThrow('LABBY_PASSWORD must be at least 12 characters');
+  expect(() =>
+    readAuthConfig({
+      LABBY_PASSWORD: 'a'.repeat(12),
+      LABBY_PASSWORD_MIN_LENGTH: '12',
+      LABBY_URL: PUBLIC_URL,
+    }),
+  ).not.toThrow();
+  for (const value of ['11', '65', '12.5', 'twelve']) {
+    expect(() =>
+      readAuthConfig({
+        LABBY_PASSWORD: PASSWORD,
+        LABBY_PASSWORD_MIN_LENGTH: value,
+        LABBY_URL: PUBLIC_URL,
+      }),
+    ).toThrow('LABBY_PASSWORD_MIN_LENGTH');
+  }
 });
 
 test('readAuthConfig accepts a LABBY_PASSWORD_HASH', () => {

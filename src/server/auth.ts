@@ -75,7 +75,9 @@ export type PasswordAuthConfig = {
 
 export type AuthConfig = OidcAuthConfig | PasswordAuthConfig;
 
-const PASSWORD_MIN_LENGTH = 15;
+const PASSWORD_MIN_LENGTH_DEFAULT = 15;
+const PASSWORD_MIN_LENGTH_MIN = 12;
+const PASSWORD_MIN_LENGTH_MAX = 64;
 const PASSWORD_SESSION_COOKIE = 'labby-session';
 const PASSWORD_SECURE_SESSION_COOKIE = '__Host-labby-session';
 const PASSWORD_LOGIN_BODY_LIMIT = 1024;
@@ -180,7 +182,25 @@ function isValidPasswordHash(hash: string): boolean {
   }
 }
 
+function readPasswordMinLength(env: Env): number {
+  const raw = value(env, 'LABBY_PASSWORD_MIN_LENGTH');
+  if (raw === undefined) return PASSWORD_MIN_LENGTH_DEFAULT;
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(
+      `LABBY_PASSWORD_MIN_LENGTH must be an integer between ${PASSWORD_MIN_LENGTH_MIN} and ${PASSWORD_MIN_LENGTH_MAX}`,
+    );
+  }
+  const minLength = Number(raw);
+  if (minLength < PASSWORD_MIN_LENGTH_MIN || minLength > PASSWORD_MIN_LENGTH_MAX) {
+    throw new Error(
+      `LABBY_PASSWORD_MIN_LENGTH must be an integer between ${PASSWORD_MIN_LENGTH_MIN} and ${PASSWORD_MIN_LENGTH_MAX}`,
+    );
+  }
+  return minLength;
+}
+
 function readPasswordConfig(env: Env): PasswordAuthConfig {
+  const minPasswordLength = readPasswordMinLength(env);
   const plain = env.LABBY_PASSWORD || undefined;
   const hash = env.LABBY_PASSWORD_HASH || undefined;
   if (plain !== undefined && hash !== undefined) {
@@ -193,8 +213,8 @@ function readPasswordConfig(env: Env): PasswordAuthConfig {
   }
   let passwordHash: string;
   if (plain !== undefined) {
-    if (Array.from(plain).length < PASSWORD_MIN_LENGTH) {
-      throw new Error(`LABBY_PASSWORD must be at least ${PASSWORD_MIN_LENGTH} characters`);
+    if (Array.from(plain).length < minPasswordLength) {
+      throw new Error(`LABBY_PASSWORD must be at least ${minPasswordLength} characters`);
     }
     passwordHash = Bun.password.hashSync(plain, { algorithm: 'argon2id' });
   } else {

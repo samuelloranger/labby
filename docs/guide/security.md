@@ -67,11 +67,12 @@ For installs without an OIDC provider, Labby can require a single password. Sett
 
 | Variable | Required | Description |
 |---|---|---|
-| `LABBY_PASSWORD` | one of | Plain password, at least 15 characters. Hashed with Argon2id at startup; never logged, persisted or sent to the browser. Use a unique password-manager-generated passphrase. |
+| `LABBY_PASSWORD` | one of | Plain password, 15 characters by default. Hashed with Argon2id at startup; never logged, persisted or sent to the browser. Use a unique password-manager-generated passphrase. |
+| `LABBY_PASSWORD_MIN_LENGTH` | no | Minimum character count for `LABBY_PASSWORD`; defaults to `15`, can be set from `12` to `64`. |
 | `LABBY_PASSWORD_HASH` | one of | Argon2id hash with at least 19 MiB / 2 iterations, or bcrypt with cost 12+. Generate one with Bun's `Bun.password.hash` and copy the hash line. |
 | `LABBY_URL` | yes | Public URL of Labby, origin only, e.g. `https://labby.example.com` (`http://` only on `localhost`) |
 
-- If any `LABBY_PASSWORD*` variable is set but the configuration is missing or invalid (short password, malformed or weak hash, missing `LABBY_URL`), Labby refuses to start and never falls back to running without login. The 15-character minimum applies to `LABBY_PASSWORD`.
+- If any `LABBY_PASSWORD*` variable is set but the configuration is missing or invalid (short password, invalid minimum, malformed or weak hash, missing `LABBY_URL`), Labby refuses to start and never falls back to running without login. `LABBY_PASSWORD_MIN_LENGTH=12` restores the earlier minimum. Passwords shorter than 15 characters are considered weak for password-only login; prefer OIDC with MFA when possible.
 - A hash cannot prove the strength of the original password. Generate `LABBY_PASSWORD_HASH` from a unique password-manager-generated passphrase of at least 15 characters too.
 - Sessions are server-side, last 7 days and use an `HttpOnly`, `SameSite=Lax`, `Secure` (except on `localhost`) cookie. On HTTPS the cookie uses the browser-enforced `__Host-` prefix. Signing in again rotates the session and invalidates the previous one; sign-out clears it. Restarting Labby signs you out.
 - Sign-in allows 5 failed attempts per client address and 20 failed attempts across the whole Labby instance per 15-minute window. The blocking attempt and later attempts (even with the correct password) return `429` with `Retry-After` until the window resets; a successful sign-in clears both counters. These counters are in memory and reset when Labby restarts. Behind a reverse proxy every request comes from the proxy's address, so all clients share the per-address bucket too.
