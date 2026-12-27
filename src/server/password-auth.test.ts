@@ -349,6 +349,19 @@ test('logout clears the cookie and invalidates the session server-side', async (
   expect(await page.text()).toMatch(/"kind":"password-login"|Sign in required/);
 });
 
+test('cross-site GET cannot log the password user out', async () => {
+  const app = passwordApp();
+  const res = await login(app, PASSWORD);
+  const cookie = sessionCookie(res);
+
+  const logout = await app.request('/auth/logout', {
+    headers: { cookie, 'sec-fetch-site': 'cross-site' },
+  });
+  expect(logout.status).toBe(403);
+  expect(await logout.json()).toEqual({ error: 'Cross-site request blocked' });
+  expect((await app.request('/api/data', { headers: { cookie } })).status).toBe(200);
+});
+
 test('failed attempts are rate-limited with Retry-After, blocking even the right password', async () => {
   const app = passwordApp();
   for (let i = 0; i < 4; i++) {

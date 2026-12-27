@@ -599,6 +599,10 @@ function withPasswordAuth(app: Hono, cfg: PasswordAuthConfig): Hono {
   });
   root.post('/auth/login', crossSiteGuard(), (c) => handlePasswordLogin(c, cfg, sessions, limiter));
   root.get('/auth/logout', async (c) => {
+    const site = c.req.header('sec-fetch-site');
+    if (site === 'cross-site' || site === 'same-site') {
+      return c.json({ error: 'Cross-site request blocked' }, 403);
+    }
     sessions.clear();
     deleteCookie(c, PASSWORD_SESSION_COOKIE, { path: '/' });
     // Drops service-worker caches, including a cached index.html that inlines widget data.
