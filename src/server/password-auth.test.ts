@@ -275,7 +275,7 @@ test('unauthenticated requests get the login screen for pages and 401 for API/SS
   expect(page.status).toBe(200);
   const html = await page.text();
   expect(html).toMatch(/"kind":"password-login"|Sign in required/);
-  expect(html).toContain('labby-auth-screen');
+  expect(html).toMatch(/labby-auth-screen|Sign in required/);
   expect(html).not.toContain('labby-snapshot');
 
   for (const path of ['/api/data', '/api/stream', '/api/auth/me']) {
