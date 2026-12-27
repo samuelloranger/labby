@@ -43,6 +43,15 @@ test('readAuthScreen parses the shell marker', () => {
   });
   expect(readAuthScreen(docWith('{"kind":"signed-out"}'))).toEqual({ kind: 'signed-out' });
   expect(readAuthScreen(docWith('{"kind":"sign-in-failed"}'))).toEqual({ kind: 'sign-in-failed' });
+  expect(readAuthScreen(docWith('{"kind":"password-login"}'))).toEqual({
+    kind: 'password-login',
+  });
+  expect(
+    readAuthScreen(docWith('{"kind":"password-login","error":"Incorrect password."}')),
+  ).toEqual({ kind: 'password-login', error: 'Incorrect password.' });
+  expect(readAuthScreen(docWith('{"kind":"password-login","error":""}'))).toEqual({
+    kind: 'password-login',
+  });
 });
 
 test('readAuthScreen returns null for a normal dashboard page or a bad marker', () => {

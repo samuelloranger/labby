@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   getAuth,
   getAuthorizationServer,
@@ -8,7 +9,8 @@ import {
   revokeSession,
 } from '@hono/oidc-auth';
 import { type Context, Hono, type MiddlewareHandler } from 'hono';
-import { deleteCookie } from 'hono/cookie';
+import { getConnInfo } from 'hono/bun';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { type AuthScreen, readShell, renderShell } from './shell';
 
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -49,7 +51,8 @@ export function crossSiteGuard(): MiddlewareHandler {
   };
 }
 
-export type AuthConfig = {
+export type OidcAuthConfig = {
+  mode: 'oidc';
   issuer: string;
   clientId: string;
   clientSecret: string;
@@ -62,6 +65,24 @@ export type AuthConfig = {
   allowedGroups: string[];
 };
 
+export type PasswordAuthConfig = {
+  mode: 'password';
+  /** Bun password hash (Argon2id or bcrypt). Never logged or returned. */
+  passwordHash: string;
+  /** Public origin without trailing slash, e.g. https://labby.example.com */
+  publicUrl: string;
+};
+
+export type AuthConfig = OidcAuthConfig | PasswordAuthConfig;
+
+const PASSWORD_MIN_LENGTH = 12;
+const PASSWORD_SESSION_COOKIE = 'labby-session';
+const PASSWORD_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const PASSWORD_SESSION_TTL_SECONDS = Math.floor(PASSWORD_SESSION_TTL_MS / 1000);
+const LOGIN_MAX_ATTEMPTS = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_KEYS = 256;
+
 type Env = Record<string, string | undefined>;
 
 function value(env: Env, key: string): string | undefined {
@@ -69,9 +90,9 @@ function value(env: Env, key: string): string | undefined {
   return v ? v : undefined;
 }
 
-function required(env: Env, key: string): string {
+function required(env: Env, key: string, method: string): string {
   const v = value(env, key);
-  if (!v) throw new Error(`${key} is required when OIDC login is configured`);
+  if (!v) throw new Error(`${key} is required when ${method} is configured`);
   return v;
 }
 
@@ -95,21 +116,8 @@ function randomSecret(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/**
- * OIDC login is on as soon as any LABBY_OIDC_* var has a value. A partial setup
- * throws instead of returning null: a typo must never leave Labby unprotected.
- */
-export function readAuthConfig(env: Env): AuthConfig | null {
-  const enabled = Object.keys(env).some((k) => k.startsWith('LABBY_OIDC_') && value(env, k));
-  if (!enabled) return null;
-
-  const issuer = required(env, 'LABBY_OIDC_ISSUER');
-  if (parseUrl(issuer, 'LABBY_OIDC_ISSUER').protocol !== 'https:') {
-    throw new Error('LABBY_OIDC_ISSUER must be an https:// URL');
-  }
-  const clientId = required(env, 'LABBY_OIDC_CLIENT_ID');
-  const clientSecret = required(env, 'LABBY_OIDC_CLIENT_SECRET');
-  const publicUrl = parseUrl(required(env, 'LABBY_URL'), 'LABBY_URL');
+function readPublicUrl(env: Env, method: string): string {
+  const publicUrl = parseUrl(required(env, 'LABBY_URL', method), 'LABBY_URL');
   if (publicUrl.pathname !== '/' || publicUrl.search || publicUrl.hash) {
     throw new Error('LABBY_URL must be an origin without a path, e.g. https://labby.example.com');
   }
@@ -119,6 +127,17 @@ export function readAuthConfig(env: Env): AuthConfig | null {
       'LABBY_URL must use https:// (session cookies are Secure); http:// is only allowed for localhost',
     );
   }
+  return publicUrl.origin;
+}
+
+function readOidcConfig(env: Env): OidcAuthConfig {
+  const issuer = required(env, 'LABBY_OIDC_ISSUER', 'OIDC login');
+  if (parseUrl(issuer, 'LABBY_OIDC_ISSUER').protocol !== 'https:') {
+    throw new Error('LABBY_OIDC_ISSUER must be an https:// URL');
+  }
+  const clientId = required(env, 'LABBY_OIDC_CLIENT_ID', 'OIDC login');
+  const clientSecret = required(env, 'LABBY_OIDC_CLIENT_SECRET', 'OIDC login');
+  const publicUrl = readPublicUrl(env, 'OIDC login');
 
   const providedSecret = value(env, 'LABBY_OIDC_SESSION_SECRET');
   if (providedSecret !== undefined && providedSecret.length < 32) {
@@ -126,16 +145,77 @@ export function readAuthConfig(env: Env): AuthConfig | null {
   }
 
   return {
+    mode: 'oidc',
     issuer,
     clientId,
     clientSecret,
-    publicUrl: publicUrl.origin,
+    publicUrl,
     scopes: value(env, 'LABBY_OIDC_SCOPES') ?? 'openid email profile',
     // ponytail: unset → per-process secret; a restart sends users back through the provider
     sessionSecret: providedSecret ?? randomSecret(),
     allowedEmails: list(env.LABBY_OIDC_ALLOWED_EMAILS).map((e) => e.toLowerCase()),
     allowedGroups: list(env.LABBY_OIDC_ALLOWED_GROUPS),
   };
+}
+
+function isValidPasswordHash(hash: string): boolean {
+  try {
+    Bun.password.verifySync('labby-password-hash-check', hash);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readPasswordConfig(env: Env): PasswordAuthConfig {
+  const plain = env.LABBY_PASSWORD || undefined;
+  const hash = env.LABBY_PASSWORD_HASH || undefined;
+  if (plain !== undefined && hash !== undefined) {
+    throw new Error('Set only one of LABBY_PASSWORD or LABBY_PASSWORD_HASH');
+  }
+  if (plain === undefined && hash === undefined) {
+    throw new Error(
+      'LABBY_PASSWORD or LABBY_PASSWORD_HASH is required when password login is configured',
+    );
+  }
+  let passwordHash: string;
+  if (plain !== undefined) {
+    if (plain.length < PASSWORD_MIN_LENGTH) {
+      throw new Error(`LABBY_PASSWORD must be at least ${PASSWORD_MIN_LENGTH} characters`);
+    }
+    passwordHash = Bun.password.hashSync(plain, { algorithm: 'argon2id' });
+  } else {
+    if (!isValidPasswordHash(hash as string)) {
+      throw new Error(
+        'LABBY_PASSWORD_HASH is not a valid Bun password hash (see the security guide for how to generate one)',
+      );
+    }
+    passwordHash = hash as string;
+  }
+  return { mode: 'password', passwordHash, publicUrl: readPublicUrl(env, 'password login') };
+}
+
+/**
+ * Login is on as soon as any LABBY_OIDC_* or LABBY_PASSWORD* var has a value.
+ * A partial, invalid, or ambiguous setup throws instead of returning null: a
+ * typo must never leave Labby unprotected.
+ */
+export function readAuthConfig(env: Env): AuthConfig | null {
+  const oidcEnabled = Object.keys(env).some((k) => k.startsWith('LABBY_OIDC_') && value(env, k));
+  const passwordEnabled = Object.keys(env).some(
+    (k) =>
+      (k === 'LABBY_PASSWORD' || k.startsWith('LABBY_PASSWORD_')) &&
+      env[k] !== undefined &&
+      env[k] !== '',
+  );
+  if (oidcEnabled && passwordEnabled) {
+    throw new Error(
+      'Configure either OIDC login (LABBY_OIDC_*) or password login (LABBY_PASSWORD / LABBY_PASSWORD_HASH), not both',
+    );
+  }
+  if (oidcEnabled) return readOidcConfig(env);
+  if (passwordEnabled) return readPasswordConfig(env);
+  return null;
 }
 
 const SESSION_COOKIE = 'oidc-auth'; // library default name
@@ -149,7 +229,10 @@ function strings(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 }
 
-export function isAllowed(cfg: AuthConfig, claims: { email?: unknown; groups?: unknown }): boolean {
+export function isAllowed(
+  cfg: OidcAuthConfig,
+  claims: { email?: unknown; groups?: unknown },
+): boolean {
   if (cfg.allowedEmails.length === 0 && cfg.allowedGroups.length === 0) return true;
   const email = str(claims.email).toLowerCase();
   if (email && cfg.allowedEmails.includes(email)) return true;
@@ -161,7 +244,7 @@ export function isAllowed(cfg: AuthConfig, claims: { email?: unknown; groups?: u
  * a user in hundreds of groups would otherwise push the cookie past the
  * browser's ~4 KB limit, the cookie gets dropped, and login loops.
  */
-export function claimsHook(cfg: AuthConfig): OidcClaimsHook {
+export function claimsHook(cfg: OidcAuthConfig): OidcClaimsHook {
   return async (orig, claims) => {
     const groups = Array.isArray(claims?.groups) ? strings(claims.groups) : strings(orig?.groups);
     return {
@@ -174,14 +257,15 @@ export function claimsHook(cfg: AuthConfig): OidcClaimsHook {
 }
 
 /**
- * "Not allowed" / "Signed out" in Labby's own UI: the shared shell (theme,
- * palette, custom CSS) with a marker the web app renders as AuthScreen.svelte.
- * Plain text only when the web app isn't built (dev without `bun run build`).
+ * "Not allowed" / "Signed out" / password sign-in in Labby's own UI: the
+ * shared shell (theme, palette, custom CSS) with a marker the web app renders
+ * as AuthScreen.svelte. Plain text only when the web app isn't built (dev
+ * without `bun run build`).
  */
 async function authScreen(
   c: Context,
   screen: AuthScreen,
-  status: 200 | 400 | 403,
+  status: 200 | 400 | 401 | 403 | 429,
 ): Promise<Response> {
   const html = await readShell();
   c.header('Cache-Control', 'no-cache');
@@ -191,11 +275,220 @@ async function authScreen(
       ? `Not allowed: signed in as ${screen.user}`
       : screen.kind === 'sign-in-failed'
         ? 'Sign-in did not complete'
-        : 'Signed out';
+        : screen.kind === 'password-login'
+          ? (screen.error ?? 'Sign in required')
+          : 'Signed out';
   return c.text(text, status);
 }
 
-async function logout(c: Context, cfg: AuthConfig): Promise<Response> {
+function safeEqual(a: string, b: string): boolean {
+  const left = createHash('sha256').update(a).digest();
+  const right = createHash('sha256').update(b).digest();
+  return timingSafeEqual(left, right);
+}
+
+export type PasswordSessionStore = {
+  start: () => string;
+  verify: (token: string | undefined) => boolean;
+  clear: () => void;
+};
+
+/**
+ * One active session: a new sign-in rotates the token and invalidates the old cookie.
+ * shortcut: one in-memory session per process, so a restart signs out and a second
+ * replica wouldn't share it; upgrade to a shared session table if Labby ever runs
+ * multi-replica or sessions must survive restarts.
+ */
+export function createPasswordSessionStore(
+  opts: { ttlMs?: number; now?: () => number } = {},
+): PasswordSessionStore {
+  const ttlMs = opts.ttlMs ?? PASSWORD_SESSION_TTL_MS;
+  const now = opts.now ?? Date.now;
+  let current: { token: string; expiresAt: number } | null = null;
+  return {
+    start() {
+      const token = randomSecret();
+      current = { token, expiresAt: now() + ttlMs };
+      return token;
+    },
+    verify(token) {
+      if (!token || !current) return false;
+      if (now() >= current.expiresAt) {
+        current = null;
+        return false;
+      }
+      return safeEqual(token, current.token);
+    },
+    clear() {
+      current = null;
+    },
+  };
+}
+
+export type RateLimitResult = { allowed: true } | { allowed: false; retryAfterSeconds: number };
+
+export type LoginRateLimiter = {
+  check: (key: string) => RateLimitResult;
+  fail: (key: string) => RateLimitResult;
+  reset: (key: string) => void;
+  size: () => number;
+};
+
+/**
+ * Per-client failed-attempt limiter with a fixed window. The map is capped so
+ * an attacker cycling client keys cannot grow memory without bound.
+ * shortcut: keyed by socket address, so behind a reverse proxy all clients share
+ * one bucket and a restart clears counters; upgrade to trusted-proxy client IP
+ * and shared storage if per-client limits behind a proxy matter.
+ */
+export function createLoginRateLimiter(
+  opts: { maxAttempts?: number; windowMs?: number; maxKeys?: number; now?: () => number } = {},
+): LoginRateLimiter {
+  const maxAttempts = opts.maxAttempts ?? LOGIN_MAX_ATTEMPTS;
+  const windowMs = opts.windowMs ?? LOGIN_WINDOW_MS;
+  const maxKeys = opts.maxKeys ?? LOGIN_MAX_KEYS;
+  const now = opts.now ?? Date.now;
+  const entries = new Map<string, { count: number; resetAt: number }>();
+
+  const retryAfterSeconds = (resetAt: number) => Math.max(1, Math.ceil((resetAt - now()) / 1000));
+
+  function prune() {
+    const currentTime = now();
+    for (const [key, entry] of entries) {
+      if (entry.resetAt <= currentTime) entries.delete(key);
+    }
+  }
+
+  return {
+    check(key) {
+      const entry = entries.get(key);
+      if (!entry) return { allowed: true };
+      const currentTime = now();
+      if (entry.resetAt <= currentTime) {
+        entries.delete(key);
+        return { allowed: true };
+      }
+      if (entry.count >= maxAttempts) {
+        return { allowed: false, retryAfterSeconds: retryAfterSeconds(entry.resetAt) };
+      }
+      return { allowed: true };
+    },
+    fail(key) {
+      prune();
+      let entry = entries.get(key);
+      if (!entry) {
+        if (entries.size >= maxKeys) {
+          const oldest = entries.keys().next().value;
+          if (oldest !== undefined) entries.delete(oldest);
+        }
+        entry = { count: 0, resetAt: now() + windowMs };
+        entries.set(key, entry);
+      }
+      entry.count += 1;
+      if (entry.count >= maxAttempts) {
+        return { allowed: false, retryAfterSeconds: retryAfterSeconds(entry.resetAt) };
+      }
+      return { allowed: true };
+    },
+    reset(key) {
+      entries.delete(key);
+    },
+    size() {
+      return entries.size;
+    },
+  };
+}
+
+function clientKey(c: Context): string {
+  try {
+    // Deliberately not X-Forwarded-For: it is spoofable without a trusted-proxy config.
+    return getConnInfo(c).remote.address ?? 'unknown';
+  } catch {
+    // app.request() in tests has no Bun server; real Bun.serve always does.
+    return 'unknown';
+  }
+}
+
+function retryMessage(seconds: number): string {
+  if (seconds >= 60) {
+    const minutes = Math.ceil(seconds / 60);
+    return `Too many sign-in attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
+  }
+  return `Too many sign-in attempts. Try again in ${seconds} second${seconds === 1 ? '' : 's'}.`;
+}
+
+function verifyPassword(password: string, hash: string): boolean {
+  try {
+    return Bun.password.verifySync(password, hash);
+  } catch {
+    return false;
+  }
+}
+
+async function passwordLoginScreen(
+  c: Context,
+  error: string | undefined,
+  status: 200 | 401 | 429,
+): Promise<Response> {
+  return authScreen(
+    c,
+    error ? { kind: 'password-login', error } : { kind: 'password-login' },
+    status,
+  );
+}
+
+async function handlePasswordLogin(
+  c: Context,
+  cfg: PasswordAuthConfig,
+  sessions: PasswordSessionStore,
+  limiter: LoginRateLimiter,
+): Promise<Response> {
+  const key = clientKey(c);
+  const before = limiter.check(key);
+  if (!before.allowed) {
+    c.header('Retry-After', String(before.retryAfterSeconds));
+    return passwordLoginScreen(c, retryMessage(before.retryAfterSeconds), 429);
+  }
+
+  const body = await c.req.parseBody().catch(() => null);
+  const password = typeof body?.password === 'string' ? body.password : '';
+  if (!verifyPassword(password, cfg.passwordHash)) {
+    const after = limiter.fail(key);
+    if (!after.allowed) {
+      c.header('Retry-After', String(after.retryAfterSeconds));
+      return passwordLoginScreen(c, retryMessage(after.retryAfterSeconds), 429);
+    }
+    return passwordLoginScreen(c, 'Incorrect password.', 401);
+  }
+
+  limiter.reset(key);
+  const token = sessions.start();
+  setCookie(c, PASSWORD_SESSION_COOKIE, token, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: cfg.publicUrl.startsWith('https://'),
+    maxAge: PASSWORD_SESSION_TTL_SECONDS,
+  });
+  c.header('Cache-Control', 'no-store');
+  return c.redirect('/', 303);
+}
+
+function passwordGate(sessions: PasswordSessionStore): MiddlewareHandler {
+  return async (c, next) => {
+    const path = c.req.path;
+    if (PUBLIC_PATH.test(path)) return next();
+    const authed = sessions.verify(getCookie(c, PASSWORD_SESSION_COOKIE));
+    if (path.startsWith('/api/')) {
+      if (!authed) return c.json({ error: 'unauthenticated' }, 401);
+      return next();
+    }
+    if (!authed) return authScreen(c, { kind: 'password-login' }, 200);
+    return next();
+  };
+}
+
+async function oidcLogout(c: Context, cfg: OidcAuthConfig): Promise<Response> {
   let endSession: string | undefined;
   try {
     endSession = (await getAuthorizationServer(c)).end_session_endpoint;
@@ -220,7 +513,7 @@ async function logout(c: Context, cfg: AuthConfig): Promise<Response> {
   return authScreen(c, { kind: 'signed-out' }, 200);
 }
 
-function gate(cfg: AuthConfig): MiddlewareHandler {
+function oidcGate(cfg: OidcAuthConfig): MiddlewareHandler {
   const login = oidcAuthMiddleware();
   return async (c, next) => {
     const path = c.req.path;
@@ -243,13 +536,7 @@ function gate(cfg: AuthConfig): MiddlewareHandler {
   };
 }
 
-/**
- * Auth off → the app itself, untouched. Auth on → a root app whose middleware
- * runs before everything in `app`, including the index route that inlines
- * live widget data.
- */
-export function withAuth(app: Hono, cfg: AuthConfig | null): Hono {
-  if (!cfg) return app;
+function withOidcAuth(app: Hono, cfg: OidcAuthConfig): Hono {
   const root = new Hono();
   root.use(
     initOidcAuthMiddleware({
@@ -291,12 +578,45 @@ export function withAuth(app: Hono, cfg: AuthConfig | null): Hono {
       return authScreen(c, { kind: 'sign-in-failed' }, 400);
     }
   });
-  root.get('/auth/logout', (c) => logout(c, cfg));
-  root.use(gate(cfg));
+  root.get('/auth/logout', (c) => oidcLogout(c, cfg));
+  root.use(oidcGate(cfg));
   root.get('/api/auth/me', async (c) => {
     const auth = await getAuth(c);
     return c.json({ name: str(auth?.name), email: str(auth?.email) });
   });
   root.route('/', app);
   return root;
+}
+
+function withPasswordAuth(app: Hono, cfg: PasswordAuthConfig): Hono {
+  const root = new Hono();
+  const sessions = createPasswordSessionStore();
+  const limiter = createLoginRateLimiter();
+
+  root.get('/auth/login', async (c) => {
+    if (sessions.verify(getCookie(c, PASSWORD_SESSION_COOKIE))) return c.redirect('/');
+    return passwordLoginScreen(c, undefined, 200);
+  });
+  root.post('/auth/login', crossSiteGuard(), (c) => handlePasswordLogin(c, cfg, sessions, limiter));
+  root.get('/auth/logout', async (c) => {
+    sessions.clear();
+    deleteCookie(c, PASSWORD_SESSION_COOKIE, { path: '/' });
+    // Drops service-worker caches, including a cached index.html that inlines widget data.
+    c.header('Clear-Site-Data', '"cache"');
+    return authScreen(c, { kind: 'signed-out' }, 200);
+  });
+  root.use(passwordGate(sessions));
+  root.get('/api/auth/me', (c) => c.json({ name: 'Owner', email: '' }));
+  root.route('/', app);
+  return root;
+}
+
+/**
+ * Auth off → the app itself, untouched. Auth on → a root app whose middleware
+ * runs before everything in `app`, including the index route that inlines
+ * live widget data.
+ */
+export function withAuth(app: Hono, cfg: AuthConfig | null): Hono {
+  if (!cfg) return app;
+  return cfg.mode === 'oidc' ? withOidcAuth(app, cfg) : withPasswordAuth(app, cfg);
 }

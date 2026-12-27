@@ -1,6 +1,6 @@
 # Security
 
-Labby has no login by default. Either keep it behind a reverse proxy restricted to your LAN or VPN (or forward-auth at the proxy), or turn on the built-in OIDC login below. Anyone who can reach an unprotected Labby can read status and control integrated services.
+Labby has no login by default. Either keep it behind a reverse proxy restricted to your LAN or VPN (or forward-auth at the proxy), or turn on one of the built-in logins below (OIDC or single-user password). Anyone who can reach an unprotected Labby can read status and control integrated services.
 
 ## OIDC login (optional)
 
@@ -60,6 +60,23 @@ identity_providers:
 - Set `LABBY_OIDC_SCOPES=openid email profile groups` to use group allowlists.
 - Leave out `offline_access`. Authelia shows its consent screen on every sign-in that requests it, with no option to remember the choice. Set `OIDC_AUTH_REFRESH_INTERVAL=86400` instead so sessions last a day.
 - Labby reads email and groups from the ID token; recent Authelia versions only put them there when a `claims_policy` lists them, as above.
+
+## Password login (optional)
+
+For installs without an OIDC provider, Labby can require a single password. Setting `LABBY_PASSWORD` or `LABBY_PASSWORD_HASH` turns login on; existing installs with neither set are unaffected. OIDC and password login are mutually exclusive: configuring both, or both password variables, makes Labby refuse to start.
+
+| Variable | Required | Description |
+|---|---|---|
+| `LABBY_PASSWORD` | one of | Plain password, at least 12 characters. Hashed with Argon2id at startup; never logged, persisted or sent to the browser. |
+| `LABBY_PASSWORD_HASH` | one of | Argon2id or bcrypt hash from `Bun.password.hash`. Generate one with Bun's `Bun.password.hash` and copy the `$argon2id$…` line. |
+| `LABBY_URL` | yes | Public URL of Labby, origin only, e.g. `https://labby.example.com` (`http://` only on `localhost`) |
+
+- If any `LABBY_PASSWORD*` variable is set but the configuration is missing or invalid (short password, malformed hash, missing `LABBY_URL`), Labby refuses to start and never falls back to running without login. The 12-character minimum applies to `LABBY_PASSWORD`; a precomputed hash is accepted as-is.
+- Sessions are server-side, last 7 days and use an `HttpOnly`, `SameSite=Lax`, `Secure` (except on `localhost`) cookie. Signing in again rotates the session and invalidates the previous one; sign-out clears it. Restarting Labby signs you out.
+- Sign-in allows 5 failed attempts per client address per 15-minute window. The fifth failed attempt and later attempts (even with the correct password) return `429` with `Retry-After` until the window resets; a successful sign-in clears the counter. Behind a reverse proxy every request comes from the proxy's address, so the limit is effectively global.
+- The password and hash stay in the server process: they are never logged, returned to the browser, written to `config/` or included in backups.
+- Unauthenticated `/api` and SSE requests return `401`, exactly as with OIDC; scripts calling the API are not supported while login is on.
+- Cross-site writes are blocked by the same guard as the rest of Labby (see below).
 
 ## Cross-site requests
 

@@ -30,6 +30,8 @@ A self-hosted homelab dashboard — lightweight like [Glance](https://github.com
 
 **Optional OIDC login.** Set `LABBY_OIDC_ISSUER`, `LABBY_OIDC_CLIENT_ID`, `LABBY_OIDC_CLIENT_SECRET` and `LABBY_URL` and Labby requires sign-in through any OpenID Connect provider (Authentik, Authelia, Keycloak, Pocket ID, …). Requires HTTPS. See the [security guide](docs/guide/security.md) for provider setup and the optional email/group allowlist.
 
+**Optional password login.** For installs without an OIDC provider, set `LABBY_PASSWORD` (12+ characters) or `LABBY_PASSWORD_HASH` and `LABBY_URL` to require a single-user password. Off by default, rate-limited, and refuses to start on invalid or conflicting configuration — see the [security guide](docs/guide/security.md#password-login-optional).
+
 Writes sent by another website through your browser (cross-site requests) are always rejected.
 
 **Secrets encrypted at rest.** Integration secrets (API keys, tokens, passwords) are encrypted in `config/labby.db` with AES-256-GCM before being written. The master key comes from `LABBY_MASTER_KEY` (32 bytes, hex or base64) or, when unset, from a generated `config/master.key` (mode 600) — back that file up with your config volume, because losing it means re-entering your credentials. Existing installs are encrypted automatically on the first startup after updating.
@@ -57,7 +59,7 @@ services:
 
 Open `http://localhost:8080`, then add your service URLs and credentials on the **Manage Services** page (the Database icon in the header). On first run Labby seeds its SQLite DB (`config/labby.db`) with a default layout via built-in migrations; everything you configure is stored there, in the mounted `config/` volume.
 
-> **`config/` must be writable by the user the container runs as.** If the DB errors with `SQLITE_READONLY`, set `user: "<uid>:<gid>"` in `docker-compose.yml` to match the owner of `config/`. Without OIDC login configured, keep Labby behind a LAN/VPN reverse proxy (see [Security](#security)).
+> **`config/` must be writable by the user the container runs as.** If the DB errors with `SQLITE_READONLY`, set `user: "<uid>:<gid>"` in `docker-compose.yml` to match the owner of `config/`. Without OIDC or password login configured, keep Labby behind a LAN/VPN reverse proxy (see [Security](#security)).
 
 ## Build from source
 
