@@ -1,7 +1,35 @@
+import { z } from 'zod';
 import type { SabnzbdPayload, SabnzbdSlot } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
+import { normalizeBase, readJson, scalar, soft, TIMEOUT_MS, text } from './http';
 
 export type SabnzbdConfig = { url?: string; apiKey?: string; max?: number };
+
+const QueueSchema = z
+  .object({
+    error: text,
+    queue: z
+      .object({
+        paused: z.boolean().nullish(),
+        kbpersec: scalar,
+        mbleft: scalar,
+        timeleft: text,
+        slots: z.array(
+          z.object({
+            nzo_id: z.string(),
+            filename: z.string(),
+            percentage: scalar,
+            mbleft: scalar,
+            timeleft: text,
+            status: text,
+          }),
+        ),
+      })
+      .nullish(),
+  })
+  .refine((body) => body.error != null || body.queue != null, {
+    path: ['queue'],
+    message: 'missing',
+  });
 
 function num(v: unknown): number {
   const n = Number(v);
@@ -23,26 +51,25 @@ export async function getSabnzbdQueue(
     );
     if (!res.ok) return { error: `SABnzbd error: ${res.status}` };
 
-    const body = (await res.json()) as Record<string, unknown>;
+    const body = await readJson(res, 'SABnzbd', QueueSchema);
     // SABnzbd returns HTTP 200 with { error } on a bad apikey.
-    if (typeof body.error === 'string') return { error: body.error };
+    const { queue } = body;
+    if (body.error != null || !queue) return { error: body.error ?? 'SABnzbd error' };
 
-    const queue = (body.queue ?? {}) as Record<string, unknown>;
-    const rawSlots = (queue.slots as Record<string, unknown>[]) ?? [];
-    const slots: SabnzbdSlot[] = rawSlots.map((s) => ({
-      id: String(s.nzo_id ?? ''),
-      name: String(s.filename ?? ''),
+    const slots: SabnzbdSlot[] = queue.slots.map((s) => ({
+      id: s.nzo_id,
+      name: s.filename,
       progress: num(s.percentage),
       sizeLeftMb: num(s.mbleft),
-      timeLeft: String(s.timeleft ?? ''),
-      status: String(s.status ?? ''),
+      timeLeft: s.timeleft ?? '',
+      status: s.status ?? '',
     }));
 
     return {
       paused: Boolean(queue.paused),
       speedBps: Math.round(num(queue.kbpersec) * 1024),
       sizeLeftMb: num(queue.mbleft),
-      timeLeft: String(queue.timeleft ?? ''),
+      timeLeft: queue.timeleft ?? '',
       slots,
     };
   });

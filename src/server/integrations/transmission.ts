@@ -1,7 +1,31 @@
+import { z } from 'zod';
 import type { DownloadsPayload, Torrent } from '../types';
-import { soft, TIMEOUT_MS } from './http';
+import { num, parseShape, readJson, soft, TIMEOUT_MS, text } from './http';
 
 export type TransmissionConfig = { url?: string; user?: string; pass?: string };
+
+// `arguments` is checked per method: a failed call carries only the reason.
+const RpcSchema = z.object({ result: z.string(), arguments: z.unknown().optional() });
+
+const TorrentGetSchema = z.object({
+  arguments: z.object({
+    torrents: z.array(
+      z.object({
+        name: z.string(),
+        status: z.number(),
+        percentDone: z.number(),
+        rateDownload: num,
+        rateUpload: num,
+        eta: num,
+        uploadRatio: num,
+        hashString: text,
+        id: num,
+      }),
+    ),
+  }),
+});
+
+type RawTorrent = z.output<typeof TorrentGetSchema>['arguments']['torrents'][number];
 
 let sessionId: string | null = null;
 
@@ -9,7 +33,7 @@ async function transmissionRpc(
   config: TransmissionConfig,
   method: string,
   arguments_: Record<string, unknown> = {},
-): Promise<unknown> {
+): Promise<z.output<typeof RpcSchema>> {
   const url = config.url ?? null;
   if (!url) throw new Error('TRANSMISSION_URL not configured');
 
@@ -44,9 +68,9 @@ async function transmissionRpc(
   }
 
   if (!res.ok) throw new Error(`Transmission RPC error: ${res.status}`);
-  const json = await res.json();
+  const json = await readJson(res, 'Transmission', RpcSchema);
   if (json.result !== 'success') {
-    throw new Error(json.result ?? 'Transmission RPC failed');
+    throw new Error(json.result || 'Transmission RPC failed');
   }
   return json;
 }
@@ -61,18 +85,17 @@ const STATUS_MAP: Record<number, string> = {
   6: 'seeding',
 };
 
-function normalizeTorrent(t: Record<string, unknown>): Torrent {
-  const status = Number(t.status ?? 0);
-  const percent = Number(t.percentDone ?? 0) * 100;
+function normalizeTorrent(t: RawTorrent): Torrent {
+  const percent = t.percentDone * 100;
   return {
-    name: String(t.name ?? ''),
+    name: t.name,
     progress: Math.round(percent * 10) / 10,
-    dlSpeed: Number(t.rateDownload ?? 0),
-    upSpeed: Number(t.rateUpload ?? 0),
-    state: STATUS_MAP[status] ?? 'unknown',
+    dlSpeed: t.rateDownload ?? 0,
+    upSpeed: t.rateUpload ?? 0,
+    state: STATUS_MAP[t.status] ?? 'unknown',
     hash: String(t.hashString ?? t.id ?? ''),
-    eta: t.eta != null ? Number(t.eta) : null,
-    ratio: t.uploadRatio != null ? Number(t.uploadRatio) : null,
+    eta: t.eta ?? null,
+    ratio: t.uploadRatio ?? null,
   };
 }
 
@@ -82,7 +105,7 @@ export async function getTransmissionTorrents(
   if (!config.url) return { error: 'TRANSMISSION_URL not configured' };
 
   return soft('Transmission', async () => {
-    const json = (await transmissionRpc(config, 'torrent-get', {
+    const json = await transmissionRpc(config, 'torrent-get', {
       fields: [
         'id',
         'name',
@@ -94,8 +117,8 @@ export async function getTransmissionTorrents(
         'uploadRatio',
         'hashString',
       ],
-    })) as { arguments?: { torrents?: Record<string, unknown>[] } };
-    const raw = json.arguments?.torrents ?? [];
+    });
+    const raw = parseShape(json, 'Transmission', TorrentGetSchema).arguments.torrents;
     const torrents = raw.map(normalizeTorrent);
     const aggregateDlSpeed = torrents.reduce((s, t) => s + t.dlSpeed, 0);
     const aggregateUpSpeed = torrents.reduce((s, t) => s + t.upSpeed, 0);

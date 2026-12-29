@@ -1,7 +1,21 @@
+import { z } from 'zod';
 import type { DownloadsPayload, Torrent } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
+import { normalizeBase, num, readJson, soft, TIMEOUT_MS } from './http';
 
 export type QbitConfig = { url?: string; user?: string; pass?: string };
+
+const TorrentListSchema = z.array(
+  z.object({
+    hash: z.string(),
+    name: z.string(),
+    state: z.string(),
+    progress: z.number(),
+    dlspeed: num,
+    upspeed: num,
+    eta: num,
+    ratio: num,
+  }),
+);
 
 let sid: string | null = null;
 
@@ -57,16 +71,16 @@ async function qbitFetch(config: QbitConfig, path: string, init?: RequestInit): 
   return res;
 }
 
-function normalizeTorrent(t: Record<string, unknown>): Torrent {
+function normalizeTorrent(t: z.output<typeof TorrentListSchema>[number]): Torrent {
   return {
-    name: String(t.name ?? ''),
-    progress: Math.round(Number(t.progress ?? 0) * 1000) / 10,
-    dlSpeed: Number(t.dlspeed ?? 0),
-    upSpeed: Number(t.upspeed ?? 0),
-    state: String(t.state ?? ''),
-    hash: String(t.hash ?? ''),
-    eta: t.eta != null ? Number(t.eta) : null,
-    ratio: t.ratio != null ? Number(t.ratio) : null,
+    name: t.name,
+    progress: Math.round(t.progress * 1000) / 10,
+    dlSpeed: t.dlspeed ?? 0,
+    upSpeed: t.upspeed ?? 0,
+    state: t.state,
+    hash: t.hash,
+    eta: t.eta ?? null,
+    ratio: t.ratio ?? null,
   };
 }
 
@@ -81,7 +95,7 @@ export async function getQBittorrentTorrents(
     // still-valid SID is reused across polls instead of re-authenticating each tick.
     const res = await qbitFetch(config, '/api/v2/torrents/info');
     if (!res.ok) return { error: `qBittorrent error: ${res.status}` };
-    const raw = (await res.json()) as Record<string, unknown>[];
+    const raw = await readJson(res, 'qBittorrent', TorrentListSchema);
     const torrents = raw.map(normalizeTorrent);
     const aggregateDlSpeed = torrents.reduce((s, t) => s + t.dlSpeed, 0);
     const aggregateUpSpeed = torrents.reduce((s, t) => s + t.upSpeed, 0);

@@ -45,8 +45,15 @@ The walkthrough below adds a fictional `acme` service — self-hosted, URL + API
 `src/server/integrations/acme.ts` — a typed config and a fetch-style function that returns the payload **or** `{ error: string }`, never throwing:
 
 ```ts
+import { z } from 'zod';
 import type { AcmePayload } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
+import { normalizeBase, readJson, soft, TIMEOUT_MS, text } from './http';
+
+// Require only what the widget cannot work without; unknown fields are dropped.
+const StatusSchema = z.object({
+  version: text,
+  items: z.array(z.object({ id: z.string(), title: text, status: text })),
+});
 
 export type AcmeConfig = { url?: string; apiKey?: string; max?: number };
 
@@ -67,18 +74,16 @@ export async function getAcmeSummary(
     });
     if (!res.ok) return { error: `Acme error: ${res.status}` };
 
-    const body = (await res.json()) as { version?: unknown; items?: unknown[] };
+    // Validate at the boundary: a wrong shape becomes a clear card error.
+    const body = await readJson(res, 'Acme', StatusSchema);
     // Map upstream JSON into your payload explicitly — never a passthrough.
     return {
-      version: typeof body.version === 'string' ? body.version : null,
-      items: (body.items ?? []).slice(0, max).map((raw) => {
-        const item = raw as Record<string, unknown>;
-        return {
-          id: String(item.id ?? ''),
-          title: String(item.title ?? 'Unknown'),
-          status: String(item.status ?? ''),
-        };
-      }),
+      version: body.version ?? null,
+      items: body.items.slice(0, max).map((item) => ({
+        id: item.id,
+        title: item.title ?? 'Unknown',
+        status: item.status ?? '',
+      })),
     };
   });
 }
@@ -204,7 +209,7 @@ Restore `globalThis.fetch` in a `finally` when a test can fail mid-flight. If yo
 - Fail-soft behavior everywhere: missing config, bad auth, unreachable host → `{ error }`, never a crash.
 - `AbortSignal.timeout(TIMEOUT_MS)` on every upstream call.
 - Credentials marked `secret: true`, never logged, echoed, or embedded in error text; upstream responses mapped through an explicit allowlist.
-- Upstream JSON narrowed defensively; server and web payload types kept in sync.
+- Upstream JSON validated with `readJson` and a zod schema, never cast with `as`; server and web payload types kept in sync.
 - Widget covers loading / error / empty / ready and respects reduced-motion.
 - Colocated tests with mocked fetch, and all gates green.
 

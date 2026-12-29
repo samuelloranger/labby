@@ -1,5 +1,6 @@
+import { z } from 'zod';
 import type { SpeedtestPayload } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
+import { normalizeBase, readJson, scalar, soft, TIMEOUT_MS, text } from './http';
 
 export type SpeedtestConfig = { url?: string; apiToken?: string };
 
@@ -24,13 +25,18 @@ async function speedtestFetch(
   });
 }
 
-type SpeedtestResponseItem = {
-  id: number | string;
-  ping?: number | string | null;
-  download?: number | string | null;
-  upload?: number | string | null;
-  created_at?: string | null;
-};
+// Failed runs report null speeds.
+const ResultsSchema = z.object({
+  data: z.array(
+    z.object({
+      id: z.union([z.number(), z.string()]),
+      ping: scalar,
+      download: scalar,
+      upload: scalar,
+      created_at: text,
+    }),
+  ),
+});
 
 export async function getSpeedtestSummary(
   config: SpeedtestConfig,
@@ -45,8 +51,7 @@ export async function getSpeedtestSummary(
     const res = await speedtestFetch(config, `/api/v1/results?sort=-created_at&per_page=${max}`);
     if (!res.ok) return { error: `Speedtest Tracker error: ${res.status}` };
 
-    const payload = (await res.json()) as { data?: SpeedtestResponseItem[] };
-    const data = payload.data ?? [];
+    const { data } = await readJson(res, 'Speedtest Tracker', ResultsSchema);
 
     const history = data.map((item) => ({
       id: Number(item.id),

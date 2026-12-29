@@ -1,4 +1,19 @@
-import { soft, TIMEOUT_MS } from './http';
+import { z } from 'zod';
+import { num, readJson, soft, TIMEOUT_MS, text } from './http';
+
+const SearchSchema = z.object({
+  hits: z.array(
+    z.object({
+      objectID: z.string(),
+      title: text,
+      url: text,
+      num_comments: num,
+      points: num,
+      author: text,
+      created_at_i: num,
+    }),
+  ),
+});
 
 export type HNPost = {
   id: string;
@@ -24,19 +39,16 @@ export async function getHackerNews(config: HNConfig = {}): Promise<HNPayload | 
       { signal: AbortSignal.timeout(TIMEOUT_MS) },
     );
     if (!res.ok) return { error: `Hacker News error: ${res.status}` };
-    const json = (await res.json()) as { hits?: Array<Record<string, unknown>> };
-    const posts: HNPost[] = (json.hits ?? []).map((h) => {
-      const id = String(h.objectID ?? '');
-      return {
-        id,
-        title: String(h.title ?? ''),
-        url: (h.url as string) || `https://news.ycombinator.com/item?id=${id}`,
-        comments: Number(h.num_comments ?? 0),
-        score: Number(h.points ?? 0),
-        author: String(h.author ?? ''),
-        createdUtc: Number(h.created_at_i ?? 0),
-      };
-    });
+    const json = await readJson(res, 'Hacker News', SearchSchema);
+    const posts: HNPost[] = json.hits.map((h) => ({
+      id: h.objectID,
+      title: h.title ?? '',
+      url: h.url || `https://news.ycombinator.com/item?id=${h.objectID}`,
+      comments: h.num_comments ?? 0,
+      score: h.points ?? 0,
+      author: h.author ?? '',
+      createdUtc: h.created_at_i ?? 0,
+    }));
     return { posts };
   });
 }

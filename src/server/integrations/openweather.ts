@@ -1,5 +1,6 @@
+import { z } from 'zod';
 import type { WeatherForecastDay, WeatherLocationData } from '../types';
-import { soft, TIMEOUT_MS } from './http';
+import { num, readJson, soft, TIMEOUT_MS, text } from './http';
 
 export type WeatherConfig = {
   apiKey?: string;
@@ -9,27 +10,28 @@ export type WeatherConfig = {
   units?: 'metric' | 'imperial';
 };
 
-type OwmCurrent = {
-  name?: string;
-  sys?: { country?: string; sunrise?: number; sunset?: number };
-  main?: {
-    temp?: number;
-    feels_like?: number;
-    temp_min?: number;
-    temp_max?: number;
-    humidity?: number;
-  };
-  wind?: { speed?: number; deg?: number };
-  weather?: Array<{ description?: string; icon?: string }>;
-};
+const temps = { temp: num, temp_min: num, temp_max: num };
 
-type OwmForecast = {
-  list?: Array<{
-    dt: number;
-    main?: { temp?: number; temp_min?: number; temp_max?: number };
-    weather?: Array<{ icon?: string }>;
-  }>;
-};
+const CurrentSchema = z.object({
+  name: text,
+  sys: z.object({ country: text, sunrise: num, sunset: num }).nullish(),
+  main: z.object({ ...temps, temp: z.number(), feels_like: num, humidity: num }),
+  wind: z.object({ speed: num, deg: num }).nullish(),
+  weather: z.array(z.object({ description: text, icon: text })).nullish(),
+});
+
+const ForecastSchema = z.object({
+  list: z.array(
+    z.object({
+      dt: z.number(),
+      main: z.object(temps).nullish(),
+      weather: z.array(z.object({ icon: text })).nullish(),
+    }),
+  ),
+});
+
+type OwmCurrent = z.output<typeof CurrentSchema>;
+type OwmForecast = z.output<typeof ForecastSchema>;
 
 function locationParams(config: WeatherConfig): URLSearchParams {
   const params = new URLSearchParams({ units: config.units ?? 'metric' });
@@ -43,10 +45,7 @@ function locationParams(config: WeatherConfig): URLSearchParams {
 
 const DAY_FMT = new Intl.DateTimeFormat('en', { weekday: 'short' });
 
-export function aggregateForecastDays(
-  list: NonNullable<OwmForecast['list']>,
-  limit = 4,
-): WeatherForecastDay[] {
+export function aggregateForecastDays(list: OwmForecast['list'], limit = 4): WeatherForecastDay[] {
   const byDay = new Map<string, { temps: number[]; icons: Array<{ icon: string; dt: number }> }>();
 
   for (const item of list) {
@@ -89,11 +88,11 @@ export function parseCurrentWeather(
   forecast: WeatherForecastDay[],
   units: 'metric' | 'imperial',
 ): WeatherLocationData {
-  const main = json.main ?? {};
+  const { main } = json;
   const weather = json.weather?.[0];
   return {
     city: json.name ?? 'Unknown',
-    country: json.sys?.country,
+    country: json.sys?.country ?? undefined,
     temp: Math.round(Number(main.temp ?? 0)),
     feelsLike: Math.round(Number(main.feels_like ?? main.temp ?? 0)),
     tempMin: Math.round(Number(main.temp_min ?? main.temp ?? 0)),
@@ -150,9 +149,9 @@ export async function getOpenWeather(
       return { error: `OpenWeather forecast error: ${forecastRes.status}` };
     }
 
-    const current = (await currentRes.json()) as OwmCurrent;
-    const forecastJson = (await forecastRes.json()) as OwmForecast;
-    const forecast = aggregateForecastDays(forecastJson.list ?? []);
+    const current = await readJson(currentRes, 'OpenWeather', CurrentSchema);
+    const forecastJson = await readJson(forecastRes, 'OpenWeather', ForecastSchema);
+    const forecast = aggregateForecastDays(forecastJson.list);
 
     return parseCurrentWeather(current, forecast, units);
   });

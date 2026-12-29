@@ -1,5 +1,6 @@
+import { z } from 'zod';
 import type { ArrItem, ArrPayload } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
+import { normalizeBase, num, ResponseShapeError, readJson, soft, TIMEOUT_MS, text } from './http';
 
 export type ArrKind = 'radarr' | 'sonarr';
 export type ArrConfig = { url?: string; apiKey?: string };
@@ -15,36 +16,74 @@ async function arrFetch(config: ArrConfig, kind: ArrKind, path: string): Promise
   });
 }
 
-function imageUrl(item: Record<string, unknown>): string | undefined {
-  const image = ((item.images as Record<string, unknown>[] | undefined) ?? []).find(
-    (img) => img.coverType === 'poster' && typeof img.remoteUrl === 'string',
-  );
-  return image?.remoteUrl as string | undefined;
+const images = z.array(z.object({ coverType: text, remoteUrl: text })).nullish();
+
+const calendarFields = {
+  id: z.number(),
+  title: text,
+  inCinemas: text,
+  airDateUtc: text,
+  airDate: text,
+  status: text,
+  monitored: z.boolean().nullish(),
+  images,
+  seasonNumber: num,
+  episodeNumber: num,
+  // Sonarr only embeds the series when asked to.
+  series: z.object({ title: text, images }).nullish(),
+};
+
+const CalendarSchema = {
+  radarr: z.array(z.object({ ...calendarFields, title: z.string() })),
+  sonarr: z.array(
+    z.object({ ...calendarFields, seasonNumber: z.number(), episodeNumber: z.number() }),
+  ),
+};
+
+type CalendarItem = z.output<(typeof CalendarSchema)[ArrKind]>[number];
+
+const StatusSchema = z.object({ version: text });
+
+const QueueSchema = z
+  .object({ totalRecords: num, records: z.array(z.unknown()).nullish() })
+  .refine((q) => q.totalRecords != null || q.records != null, {
+    path: ['totalRecords'],
+    message: 'missing',
+  });
+
+const WantedSchema = z.object({ totalRecords: z.number() });
+
+function imageUrl(list: z.output<typeof images>): string | undefined {
+  return list?.find((img) => img.coverType === 'poster' && img.remoteUrl)?.remoteUrl ?? undefined;
 }
 
-function mapCalendar(kind: ArrKind, item: Record<string, unknown>): ArrItem {
-  const series = item.series as Record<string, unknown> | undefined;
-  const movie = kind === 'radarr' ? item : undefined;
+function mapCalendar(kind: ArrKind, item: CalendarItem): ArrItem {
+  const { series } = item;
   const title =
     kind === 'radarr'
-      ? String(movie?.title ?? 'Unknown movie')
-      : `${String(series?.title ?? 'Unknown series')} ${item.seasonNumber != null ? `S${String(item.seasonNumber).padStart(2, '0')}` : ''}${item.episodeNumber != null ? `E${String(item.episodeNumber).padStart(2, '0')}` : ''}`.trim();
+      ? (item.title ?? 'Unknown movie')
+      : `${series?.title ?? 'Unknown series'} ${item.seasonNumber != null ? `S${String(item.seasonNumber).padStart(2, '0')}` : ''}${item.episodeNumber != null ? `E${String(item.episodeNumber).padStart(2, '0')}` : ''}`.trim();
   // Radarr sends a calendar date as UTC midnight; keep the date alone so it does
   // not shift with the viewer's timezone. Sonarr's airDateUtc is a real instant.
-  const inCinemas = typeof item.inCinemas === 'string' ? item.inCinemas.slice(0, 10) : undefined;
+  const inCinemas = item.inCinemas?.slice(0, 10);
   return {
-    id: String(item.id ?? `${kind}:${title}`),
+    id: String(item.id),
     title,
-    date: String(inCinemas ?? item.airDateUtc ?? item.airDate ?? '') || null,
+    date: (inCinemas ?? item.airDateUtc ?? item.airDate) || null,
     status: String(item.status ?? item.monitored ?? ''),
-    posterUrl: imageUrl(kind === 'radarr' ? item : (series ?? {})),
+    posterUrl: imageUrl(kind === 'radarr' ? item.images : series?.images),
   };
 }
 
-async function getJson<T>(config: ArrConfig, kind: ArrKind, path: string): Promise<T> {
+async function getJson<S extends z.ZodType>(
+  config: ArrConfig,
+  kind: ArrKind,
+  path: string,
+  schema: S,
+): Promise<z.output<S>> {
   const res = await arrFetch(config, kind, path);
   if (!res.ok) throw new Error(`${kind} error: ${res.status}`);
-  return (await res.json()) as T;
+  return readJson(res, kind, schema);
 }
 
 export async function getArrSummary(
@@ -66,24 +105,22 @@ export async function getArrSummary(
     });
 
     const [status, queue, wanted, calendar] = await Promise.all([
-      getJson<{ version?: string }>(config, kind, '/api/v3/system/status'),
-      getJson<{ totalRecords?: number; records?: unknown[] }>(
-        config,
-        kind,
-        '/api/v3/queue?page=1&pageSize=1',
+      getJson(config, kind, '/api/v3/system/status', StatusSchema),
+      getJson(config, kind, '/api/v3/queue?page=1&pageSize=1', QueueSchema),
+      getJson(config, kind, '/api/v3/wanted/missing?page=1&pageSize=1', WantedSchema).catch(
+        (err) => {
+          // The count is optional when the endpoint fails, not when it lies.
+          if (err instanceof ResponseShapeError) throw err;
+          return null;
+        },
       ),
-      getJson<{ totalRecords?: number }>(
-        config,
-        kind,
-        '/api/v3/wanted/missing?page=1&pageSize=1',
-      ).catch(() => null),
-      getJson<Record<string, unknown>[]>(config, kind, `/api/v3/calendar?${params}`),
+      getJson(config, kind, `/api/v3/calendar?${params}`, CalendarSchema[kind]),
     ]);
 
     return {
       version: status.version ?? null,
-      queue: Number(queue.totalRecords ?? queue.records?.length ?? 0),
-      missing: wanted ? Number(wanted.totalRecords ?? 0) : null,
+      queue: queue.totalRecords ?? queue.records?.length ?? 0,
+      missing: wanted?.totalRecords ?? null,
       upcoming: calendar.map((item) => mapCalendar(kind, item)).slice(0, 5),
     };
   });

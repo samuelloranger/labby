@@ -1,7 +1,20 @@
+import { z } from 'zod';
 import type { AdGuardPayload } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
+import { normalizeBase, num, readJson, soft, TIMEOUT_MS } from './http';
 
 export type AdGuardConfig = { url?: string; user?: string; pass?: string };
+
+const StatsSchema = z.object({
+  num_dns_queries: z.number(),
+  num_blocked_filtering: z.number(),
+  avg_processing_time: num,
+});
+
+const StatusSchema = z.object({
+  protection_enabled: z.boolean(),
+  rules_count: num,
+  filtering_enabled_rules: num,
+});
 
 function buildAuthHeaders(config: AdGuardConfig): Record<string, string> {
   const user = config.user ?? '';
@@ -42,20 +55,20 @@ export async function getAdGuardStats(
     if (!statsRes.ok) return { error: `AdGuard stats error: ${statsRes.status}` };
     if (!statusRes.ok) return { error: `AdGuard status error: ${statusRes.status}` };
 
-    const stats = await statsRes.json();
-    const status = await statusRes.json();
+    const stats = await readJson(statsRes, 'AdGuard', StatsSchema);
+    const status = await readJson(statusRes, 'AdGuard', StatusSchema);
 
-    const numDnsQueries = Number(stats.num_dns_queries ?? 0);
-    const numBlocked = Number(stats.num_blocked_filtering ?? 0);
+    const numDnsQueries = stats.num_dns_queries;
+    const numBlocked = stats.num_blocked_filtering;
     const blockedPercent =
       numDnsQueries > 0 ? Math.round((numBlocked / numDnsQueries) * 1000) / 10 : 0;
 
     return {
       queries: numDnsQueries,
       blockedPercent,
-      avgLatencyMs: Math.round(Number(stats.avg_processing_time ?? 0) * 1000),
-      rulesCount: Number(status.rules_count ?? status.filtering_enabled_rules ?? 0),
-      protectionEnabled: Boolean(status.protection_enabled),
+      avgLatencyMs: Math.round((stats.avg_processing_time ?? 0) * 1000),
+      rulesCount: status.rules_count ?? status.filtering_enabled_rules ?? 0,
+      protectionEnabled: status.protection_enabled,
     };
   });
 }

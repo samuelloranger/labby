@@ -1,8 +1,60 @@
+import { z } from 'zod';
 import type { PlexPayload, PlexSession, RecentMediaPayload } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
+import { normalizeBase, readJson, scalar, soft, TIMEOUT_MS, text } from './http';
 import { groupSeasons, RECENT_FETCH, type RecentCandidate } from './recent';
 
 export type PlexConfig = { url?: string; token?: string };
+
+// Plex omits Metadata / Directory when there is nothing to list, so only the
+// MediaContainer envelope is required.
+const SessionsSchema = z.object({
+  MediaContainer: z.object({
+    Metadata: z
+      .array(
+        z.object({
+          sessionKey: scalar,
+          ratingKey: scalar,
+          title: text,
+          grandparentTitle: text,
+          parentIndex: scalar,
+          index: scalar,
+          year: scalar,
+          viewOffset: scalar,
+          duration: scalar,
+          thumb: text,
+          grandparentThumb: text,
+          TranscodeSession: z.unknown().optional(),
+          Media: z.array(z.object({ videoResolution: scalar })).nullish(),
+          User: z.object({ title: text }).nullish(),
+          Player: z.object({ title: text, product: text }).nullish(),
+        }),
+      )
+      .nullish(),
+  }),
+});
+
+const LibrarySchema = z.object({
+  MediaContainer: z.object({
+    Directory: z.array(z.object({ key: scalar, type: z.string() })).nullish(),
+    Metadata: z
+      .array(
+        z.object({
+          ratingKey: z.union([z.string(), z.number()]),
+          type: z.string(),
+          title: text,
+          grandparentTitle: text,
+          grandparentRatingKey: scalar,
+          parentIndex: scalar,
+          index: scalar,
+          year: scalar,
+          addedAt: scalar,
+          thumb: text,
+          grandparentThumb: text,
+        }),
+      )
+      .nullish(),
+  }),
+});
 
 export async function getPlexSessions(
   config: PlexConfig,
@@ -19,9 +71,8 @@ export async function getPlexSessions(
     });
     if (!res.ok) return { error: `Plex error: ${res.status}` };
 
-    const body = (await res.json()) as Record<string, unknown>;
-    const container = (body.MediaContainer ?? {}) as Record<string, unknown>;
-    const raw = (container.Metadata as Record<string, unknown>[]) ?? [];
+    const body = await readJson(res, 'Plex', SessionsSchema);
+    const raw = body.MediaContainer.Metadata ?? [];
     const sessions: PlexSession[] = [];
 
     for (const m of raw) {
@@ -30,7 +81,7 @@ export async function getPlexSessions(
       const progress = duration > 0 ? Math.round((viewOffset / duration) * 100) : 0;
 
       const transcode = m.TranscodeSession != null;
-      const media = ((m.Media as Record<string, unknown>[]) ?? [])[0];
+      const media = m.Media?.[0];
       const resolution = media?.videoResolution ? String(media.videoResolution) : '';
       const quality = resolution
         ? /^\d+$/.test(resolution)
@@ -48,14 +99,7 @@ export async function getPlexSessions(
         ? `${series} — ${episode || String(m.title ?? 'Unknown')}`
         : String(m.title ?? 'Unknown');
 
-      const user = (m.User as Record<string, unknown>) ?? {};
-      const player = (m.Player as Record<string, unknown>) ?? {};
-      const thumb =
-        typeof m.thumb === 'string'
-          ? m.thumb
-          : typeof m.grandparentThumb === 'string'
-            ? m.grandparentThumb
-            : undefined;
+      const thumb = m.thumb ?? m.grandparentThumb;
 
       sessions.push({
         id: String(m.sessionKey ?? m.ratingKey ?? crypto.randomUUID()),
@@ -63,11 +107,11 @@ export async function getPlexSessions(
         subtitle: [year, quality, transcode ? 'transcode' : 'direct play']
           .filter(Boolean)
           .join(' · '),
-        user: String(user.title ?? 'unknown'),
-        device: String(player.title ?? player.product ?? 'unknown'),
+        user: m.User?.title ?? 'unknown',
+        device: m.Player?.title ?? m.Player?.product ?? 'unknown',
         progress,
         // Proxied path; the widget rewrites it to the per-integration route so the token stays server-side.
-        posterUrl: thumb ? `/api/plex/image?path=${encodeURIComponent(String(thumb))}` : undefined,
+        posterUrl: thumb ? `/api/plex/image?path=${encodeURIComponent(thumb)}` : undefined,
         isTranscoding: transcode,
       });
     }
@@ -95,16 +139,11 @@ export async function getPlexRecent(
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       if (!res.ok) throw new Error(`Plex error: ${res.status}`);
-      return (await res.json()) as {
-        MediaContainer?: {
-          Directory?: Record<string, unknown>[];
-          Metadata?: Record<string, unknown>[];
-        };
-      };
+      return readJson(res, 'Plex', LibrarySchema);
     };
 
     // Sorting by addedAt is per section, so query each movie/show section and merge.
-    const sections = (await get('/library/sections')).MediaContainer?.Directory ?? [];
+    const sections = (await get('/library/sections')).MediaContainer.Directory ?? [];
     const lists = await Promise.all(
       sections.flatMap((section) => {
         const type = section.type === 'movie' ? '1' : section.type === 'show' ? '4' : null;
@@ -119,12 +158,12 @@ export async function getPlexRecent(
       }),
     );
     const metadata = lists
-      .flatMap((body) => body.MediaContainer?.Metadata ?? [])
+      .flatMap((body) => body.MediaContainer.Metadata ?? [])
       .sort((a, b) => Number(b.addedAt ?? 0) - Number(a.addedAt ?? 0))
       .slice(0, RECENT_FETCH);
 
     const items: RecentCandidate[] = metadata.flatMap((item) => {
-      const id = item.ratingKey != null ? String(item.ratingKey) : '';
+      const id = String(item.ratingKey);
       const kind = item.type === 'movie' ? 'movie' : item.type === 'episode' ? 'tv' : null;
       if (!id || !kind) return [];
       const episode =
