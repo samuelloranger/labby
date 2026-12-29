@@ -74,6 +74,26 @@ function publicIntegration(row: IntegrationRow): IntegrationRow {
   return { ...row, config };
 }
 
+const hasText = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+// Anything stored counts, including a number written through the API.
+const isStored = (value: unknown) => String(value ?? '').trim() !== '';
+
+// A stored secret only ever goes to the URL it was saved for, so an edited URL needs
+// each one typed again. Returns the fields still missing.
+function secretsToRetype(
+  existing: IntegrationRow,
+  requestedType: string,
+  config: Record<string, unknown>,
+) {
+  if (existing.type !== requestedType) return [];
+  const base = (url: unknown) => normalizeBase(url as string | undefined);
+  if (base(config.url) === base(existing.config.url)) return [];
+  const fields = INTEGRATIONS[existing.type as IntegrationType]?.fields ?? [];
+  return fields.filter(
+    (field) => field.secret && isStored(existing.config[field.key]) && !hasText(config[field.key]),
+  );
+}
+
 function preserveSecrets(
   existing: IntegrationRow,
   requestedType: string,
@@ -154,6 +174,12 @@ app.put('/api/integrations/:id', async (c) => {
   const existing = getIntegration(id);
   if (!existing) return c.json({ error: 'Not found' }, 404);
   if (nameTaken(b.name, id)) return duplicateNameResponse(c);
+  const retype = secretsToRetype(existing, b.type, b.config ?? {});
+  if (retype.length > 0) {
+    const labels = retype.map((field) => field.label).join(' and the ');
+    const error = `The URL changed, so enter the ${labels} again.`;
+    return c.json({ error, field: retype[0].key }, 400);
+  }
   let row: IntegrationRow | null;
   try {
     row = updateIntegration(id, {

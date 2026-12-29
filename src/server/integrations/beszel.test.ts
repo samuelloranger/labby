@@ -101,3 +101,22 @@ describe('Beszel client', () => {
     expect(result).toEqual({ error: 'beszel down' });
   });
 });
+
+test('a login from one server is never sent to another', async () => {
+  const sent: Array<[string, string | null]> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    sent.push([url.host, new Headers(init?.headers).get('Authorization')]);
+    return url.pathname.endsWith('/auth-with-password')
+      ? Response.json({ token: `token-of-${url.host}` })
+      : Response.json({ items: [] });
+  }) as typeof fetch;
+
+  await getBeszelSystems({ url: 'http://old:8090', user: 'u', pass: 'p' });
+  await getBeszelSystems({ url: 'http://new:8090', user: 'u', pass: 'dummy' });
+  globalThis.fetch = originalFetch;
+
+  expect(sent.filter(([host, auth]) => host === 'new:8090' && auth?.includes('old'))).toEqual([]);
+  expect(sent).toContainEqual(['new:8090', 'Bearer token-of-new:8090']);
+});
