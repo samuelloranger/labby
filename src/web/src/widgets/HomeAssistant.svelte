@@ -2,6 +2,7 @@
   import Icon from '../components/Icon.svelte';
   import { getStore, type HomeAssistantData, type HomeAssistantEntity, type WidgetState } from '$lib/stores';
   import { pulseOnChange } from '$lib/motion';
+  import { formatTimestamp } from '$lib/utils';
 
   let {
     title,
@@ -99,6 +100,7 @@
   // Scene/script states are last-activated timestamps; the raw ISO string
   // would overflow the row and crowd out the Activate button.
   function displayState(entity: HomeAssistantEntity): string {
+    if (entity.deviceClass === 'timestamp') return formatTimestamp(entity.state);
     if (
       (entity.domain === 'scene' || entity.domain === 'script') &&
       /^\d{4}-\d{2}-\d{2}T/.test(entity.state)

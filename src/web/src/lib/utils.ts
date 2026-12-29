@@ -201,3 +201,17 @@ export function formatReleaseDate(value: string | null): string {
   if (Number.isNaN(date.getTime())) return 'TBD';
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
+
+// A timestamp can be days or years away from now (last boot, certificate
+// expiry), so the date always shows, and the year only when it differs.
+export function formatTimestamp(value: string, now = new Date()): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString([], {
+    year: date.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
