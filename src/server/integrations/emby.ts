@@ -1,6 +1,6 @@
 import type { EmbyPayload } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
-import { normalizeMediaSessions } from './media-sessions';
+import { normalizeBase, readJson, soft, TIMEOUT_MS } from './http';
+import { normalizeMediaSessions, SessionsSchema } from './media-sessions';
 
 export type EmbyConfig = { url?: string; apiKey?: string };
 
@@ -19,7 +19,7 @@ export async function getEmbySessions(
     });
     if (!res.ok) return { error: `Emby error: ${res.status}` };
 
-    const raw = (await res.json()) as Record<string, unknown>[];
+    const raw = await readJson(res, 'Emby', SessionsSchema);
     const sessions = normalizeMediaSessions(raw, '/api/emby/image/');
     return { sessions, playing: sessions.length };
   });

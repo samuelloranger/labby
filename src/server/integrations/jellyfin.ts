@@ -1,9 +1,28 @@
+import { z } from 'zod';
 import type { JellyfinPayload, RecentMediaPayload } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
-import { normalizeMediaSessions } from './media-sessions';
+import { normalizeBase, num, readJson, soft, TIMEOUT_MS, text } from './http';
+import { normalizeMediaSessions, SessionsSchema } from './media-sessions';
 import { groupSeasons, RECENT_FETCH, type RecentCandidate } from './recent';
 
 export type JellyfinConfig = { url?: string; apiKey?: string };
+
+const ItemsSchema = z.object({
+  Items: z.array(
+    z.object({
+      Id: z.string(),
+      Type: z.string(),
+      Name: text,
+      SeriesName: text,
+      SeriesId: text,
+      SeriesPrimaryImageTag: text,
+      ParentIndexNumber: num,
+      IndexNumber: num,
+      ProductionYear: num,
+      DateCreated: text,
+      ImageTags: z.record(z.string(), z.unknown()).nullish(),
+    }),
+  ),
+});
 
 // Jellyfin 12 disabled the legacy bare `X-Emby-Token` header by default; auth
 // now goes through the standard Authorization header with the MediaBrowser
@@ -30,7 +49,7 @@ export async function getJellyfinSessions(
     });
     if (!res.ok) return { error: `Jellyfin error: ${res.status}` };
 
-    const raw = (await res.json()) as Record<string, unknown>[];
+    const raw = await readJson(res, 'Jellyfin', SessionsSchema);
     const sessions = normalizeMediaSessions(raw, '/api/jellyfin/image/');
     return { sessions, playing: sessions.length };
   });
@@ -59,16 +78,16 @@ export async function getJellyfinRecent(
     });
     if (!res.ok) return { error: `Jellyfin error: ${res.status}` };
 
-    const body = (await res.json()) as { Items?: Record<string, unknown>[] };
-    const items: RecentCandidate[] = (body.Items ?? []).flatMap((item) => {
-      const id = typeof item.Id === 'string' ? item.Id : '';
+    const body = await readJson(res, 'Jellyfin', ItemsSchema);
+    const items: RecentCandidate[] = body.Items.flatMap((item) => {
+      const id = item.Id;
       const kind = item.Type === 'Movie' ? 'movie' : item.Type === 'Episode' ? 'tv' : null;
       if (!id || !kind) return [];
       const episode =
         item.ParentIndexNumber != null && item.IndexNumber != null
           ? `S${String(item.ParentIndexNumber).padStart(2, '0')}E${String(item.IndexNumber).padStart(2, '0')}`
           : '';
-      const name = String(item.Name ?? 'Unknown');
+      const name = item.Name ?? 'Unknown';
       const seriesKey = item.SeriesId ?? item.SeriesName;
       const season =
         kind === 'tv' && seriesKey != null && item.ParentIndexNumber != null
@@ -77,19 +96,19 @@ export async function getJellyfinRecent(
               label: `S${String(item.ParentIndexNumber).padStart(2, '0')}`,
             }
           : undefined;
-      const added = Date.parse(String(item.DateCreated ?? ''));
+      const added = Date.parse(item.DateCreated ?? '');
       // Episodes use the series poster when the series has one, else their own still.
       const posterId =
-        kind === 'tv' && typeof item.SeriesId === 'string' && item.SeriesPrimaryImageTag
+        kind === 'tv' && item.SeriesId && item.SeriesPrimaryImageTag
           ? item.SeriesId
-          : (item.ImageTags as Record<string, unknown> | undefined)?.Primary
+          : item.ImageTags?.Primary
             ? id
             : null;
       return [
         {
           id,
           kind,
-          title: kind === 'tv' ? String(item.SeriesName ?? name) : name,
+          title: kind === 'tv' ? (item.SeriesName ?? name) : name,
           subtitle:
             kind === 'tv'
               ? [episode, name].filter(Boolean).join(' · ')

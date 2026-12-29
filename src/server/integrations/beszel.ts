@@ -1,48 +1,49 @@
+import { z } from 'zod';
 import type { BeszelDisk, BeszelPayload, BeszelSystem } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
+import { normalizeBase, num, readJson, scalar, soft, TIMEOUT_MS, text } from './http';
 
 export type BeszelConfig = { url?: string; user?: string; pass?: string; token?: string };
 
-type BeszelInfo = {
-  h?: string;
-  u?: number;
-  cpu?: number;
-  mp?: number;
-  dp?: number;
-  la?: unknown;
-  efs?: Record<string, { d?: number; du?: number } | number>;
-};
+const RecordSchema = z.object({
+  id: z.string(),
+  name: text,
+  host: text,
+  status: text,
+  info: z
+    .object({
+      h: text,
+      u: scalar,
+      cpu: scalar,
+      mp: scalar,
+      dp: scalar,
+      la: z.unknown().optional(),
+      efs: z.record(z.string(), z.union([z.number(), z.object({ d: num, du: num })])).nullish(),
+    })
+    .nullish(),
+});
 
-type BeszelRecord = {
-  id?: string;
-  name?: string;
-  host?: string;
-  status?: string;
-  info?: BeszelInfo;
-};
+const AttributeSchema = z.object({ n: text, rv: scalar, rs: scalar });
 
-type SmartAttribute = {
-  n?: string;
-  rv?: number | string;
-  rs?: string;
-};
+const DiskSchema = z.object({
+  id: z.string(),
+  system: text,
+  name: text,
+  model: text,
+  type: text,
+  state: text,
+  temp: scalar,
+  capacity: scalar,
+  hours: scalar,
+  attributes: z.union([z.string(), z.array(AttributeSchema)]).nullish(),
+});
 
-type SmartDeviceRecord = {
-  id?: string;
-  system?: string;
-  name?: string;
-  model?: string;
-  type?: string;
-  state?: string;
-  temp?: number;
-  capacity?: number;
-  hours?: number;
-  attributes?: SmartAttribute[] | string;
-};
+const SystemListSchema = z.object({ items: z.array(RecordSchema) });
+const DiskListSchema = z.object({ items: z.array(DiskSchema) });
+const AuthSchema = z.object({ token: text });
 
-type PocketBaseList<T> = {
-  items?: T[];
-};
+type BeszelRecord = z.output<typeof RecordSchema>;
+type SmartAttribute = z.output<typeof AttributeSchema>;
+type SmartDeviceRecord = z.output<typeof DiskSchema>;
 
 let cachedToken: string | null = null;
 
@@ -51,7 +52,7 @@ function clampPercent(n: number): number {
   return Math.min(100, Math.max(0, Math.round(n * 10) / 10));
 }
 
-function normalizeStatus(status: string | undefined): BeszelSystem['status'] {
+function normalizeStatus(status: string | null | undefined): BeszelSystem['status'] {
   if (status === 'up' || status === 'down' || status === 'paused' || status === 'pending') {
     return status;
   }
@@ -124,7 +125,7 @@ async function authenticate(config: BeszelConfig): Promise<string | null> {
   });
   if (!res.ok) throw new Error(`Beszel auth error: ${res.status}`);
 
-  const data = (await res.json()) as { token?: string };
+  const data = await readJson(res, 'Beszel', AuthSchema);
   if (!data.token) throw new Error('Beszel auth did not return a token');
   cachedToken = data.token;
   return cachedToken;
@@ -152,11 +153,11 @@ async function beszelFetch(config: BeszelConfig, path: string, retry = true): Pr
 }
 
 function systemFromRecord(record: BeszelRecord): BeszelSystem {
-  const info = record.info ?? {};
+  const info: NonNullable<BeszelRecord['info']> = record.info ?? {};
   return {
-    id: String(record.id ?? record.name ?? crypto.randomUUID()),
+    id: record.id,
     name: String(record.name ?? info.h ?? record.host ?? 'Unknown'),
-    host: record.host ?? info.h,
+    host: record.host ?? info.h ?? undefined,
     status: normalizeStatus(record.status),
     cpuPercent: clampPercent(Number(info.cpu ?? 0)),
     memoryPercent: clampPercent(Number(info.mp ?? 0)),
@@ -175,7 +176,7 @@ function diskFromRecord(
   const system = systems.find((s) => s.id === record.system);
   const rawSystem = rawSystems.find((s) => s.id === record.system);
   return {
-    id: String(record.id ?? `${record.system}:${record.name}`),
+    id: record.id,
     systemId: String(record.system ?? ''),
     name: String(record.name ?? 'Unknown disk'),
     model: String(record.model ?? ''),
@@ -216,10 +217,10 @@ export async function getBeszelSystems(
     if (!systemsRes.ok) return { error: `Beszel systems error: ${systemsRes.status}` };
     if (!disksRes.ok) return { error: `Beszel disks error: ${disksRes.status}` };
 
-    const data = (await systemsRes.json()) as PocketBaseList<BeszelRecord>;
-    const diskData = (await disksRes.json()) as PocketBaseList<SmartDeviceRecord>;
+    const data = await readJson(systemsRes, 'Beszel', SystemListSchema);
+    const diskData = await readJson(disksRes, 'Beszel', DiskListSchema);
     const wanted = new Set((names ?? []).map((name) => name.toLowerCase()));
-    const rawSystems = data.items ?? [];
+    const rawSystems = data.items;
     const systems = rawSystems
       .map(systemFromRecord)
       .filter((system) => wanted.size === 0 || wanted.has(system.name.toLowerCase()))
@@ -233,7 +234,7 @@ export async function getBeszelSystems(
     for (const system of systems) summary[system.status] += 1;
 
     const visibleSystemIds = new Set(systems.map((system) => system.id));
-    const disks = (diskData.items ?? [])
+    const disks = diskData.items
       .filter((disk) => visibleSystemIds.has(String(disk.system ?? '')))
       .map((disk) => diskFromRecord(disk, systems, rawSystems))
       .sort((a, b) => {

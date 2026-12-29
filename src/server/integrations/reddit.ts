@@ -1,4 +1,5 @@
-import { TIMEOUT_MS } from './http';
+import { z } from 'zod';
+import { ResponseShapeError, readJson, scalar, TIMEOUT_MS, text } from './http';
 
 export type RedditPost = {
   title: string;
@@ -21,15 +22,19 @@ export type RedditPayload = { subreddit: string; posts: RedditPost[] };
 const ARCTIC_SHIFT_SEARCH = 'https://arctic-shift.photon-reddit.com/api/posts/search';
 const USER_AGENT = 'labby (+https://github.com/samuelloranger/labby)';
 
-type ArcticPost = {
-  title?: string;
-  permalink?: string;
-  author?: string;
-  subreddit?: string;
-  created_utc?: number;
-  score?: number;
-  num_comments?: number;
-};
+const PostSchema = z.object({
+  title: text,
+  permalink: text,
+  author: text,
+  subreddit: text,
+  created_utc: scalar,
+  score: scalar,
+  num_comments: scalar,
+});
+
+const SearchSchema = z.object({ data: z.array(PostSchema).nullable() });
+
+type ArcticPost = z.output<typeof PostSchema>;
 
 function subredditName(part: string): string {
   return part.replace(/^\/?r\//, '').trim();
@@ -66,6 +71,7 @@ export async function getRedditPosts(
   );
 
   let anyFailed = false;
+  let shapeError: string | undefined;
   const results = await Promise.all(
     subs.map(async (sub) => {
       try {
@@ -78,10 +84,11 @@ export async function getRedditPosts(
           anyFailed = true;
           return [] as RedditPost[];
         }
-        const body = (await res.json()) as { data?: ArcticPost[] | null };
+        const body = await readJson(res, 'Reddit', SearchSchema);
         return (body.data ?? []).flatMap(toPost);
-      } catch {
+      } catch (err) {
         anyFailed = true;
+        if (err instanceof ResponseShapeError) shapeError = err.message;
         return [] as RedditPost[];
       }
     }),
@@ -95,7 +102,7 @@ export async function getRedditPosts(
 
   // If every sub failed and we have nothing to show, surface an error
   if (merged.length === 0 && anyFailed) {
-    return { error: 'Reddit feed unavailable' };
+    return { error: shapeError ?? 'Reddit feed unavailable' };
   }
 
   return { subreddit: subs.join('+'), posts: merged };

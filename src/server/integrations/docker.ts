@@ -1,4 +1,5 @@
-import { normalizeBase, TIMEOUT_MS } from './http';
+import { z } from 'zod';
+import { normalizeBase, num, TIMEOUT_MS } from './http';
 
 export type DockerConfig = { roHost?: string; rwHost?: string; show?: 'all' | 'running' };
 
@@ -66,25 +67,26 @@ export function demuxDockerLogs(buffer: ArrayBuffer): string {
   return chunks.join('');
 }
 
-export type RawDockerContainer = {
-  Id: string;
-  Names: string[];
-  Image: string;
-  State: string;
-  Status: string;
-};
+export const ContainerListSchema = z.array(
+  z.object({
+    Id: z.string(),
+    Names: z.array(z.string()),
+    Image: z.string(),
+    State: z.string(),
+    Status: z.string(),
+  }),
+);
 
-export type DockerContainerStats = {
-  cpu_stats?: {
-    cpu_usage?: { total_usage?: number };
-    system_cpu_usage?: number;
-    online_cpus?: number;
-  };
-  precpu_stats?: {
-    cpu_usage?: { total_usage?: number };
-    system_cpu_usage?: number;
-  };
-};
+const cpuUsage = z.object({ total_usage: num }).nullish();
+
+export const StatsSchema = z.object({
+  cpu_stats: z.object({ cpu_usage: cpuUsage, system_cpu_usage: num, online_cpus: num }).nullish(),
+  precpu_stats: z.object({ cpu_usage: cpuUsage, system_cpu_usage: num }).nullish(),
+});
+
+export const InspectSchema = z.object({ State: z.object({ ExitCode: num }).nullish() });
+
+export type DockerContainerStats = z.output<typeof StatsSchema>;
 
 export function calcCpuPercent(stats: DockerContainerStats): number | null {
   const cpu = stats.cpu_stats;

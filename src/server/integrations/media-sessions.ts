@@ -1,27 +1,49 @@
+import { z } from 'zod';
 import type { JellyfinSession } from '../types';
+import { num, text } from './http';
 
 // Emby and Jellyfin expose the same /Sessions payload shape; only the auth
 // header, error labels and image-proxy prefix differ between the two clients.
 // `posterPrefix` is that proxy prefix (e.g. `/api/emby/image/`).
+export const SessionsSchema = z.array(
+  z.object({
+    Id: z.string(),
+    UserName: text,
+    Client: text,
+    DeviceName: text,
+    TranscodingInfo: z.unknown().optional(),
+    PlayState: z.object({ PositionTicks: num }).nullish(),
+    NowPlayingItem: z
+      .object({
+        Id: text,
+        Name: text,
+        SeriesName: text,
+        ProductionYear: num,
+        IndexNumber: num,
+        ParentIndexNumber: num,
+        RunTimeTicks: num,
+        MediaStreams: z.array(z.object({ Type: text, Height: num })).nullish(),
+      })
+      .nullish(),
+  }),
+);
+
 export function normalizeMediaSessions(
-  raw: Record<string, unknown>[],
+  raw: z.output<typeof SessionsSchema>,
   posterPrefix: string,
 ): JellyfinSession[] {
   const sessions: JellyfinSession[] = [];
 
   for (const s of raw) {
-    const nowPlaying = s.NowPlayingItem as Record<string, unknown> | undefined;
+    const nowPlaying = s.NowPlayingItem;
     if (!nowPlaying) continue;
 
-    const playState = (s.PlayState ?? {}) as Record<string, unknown>;
-    const position = Number(playState.PositionTicks ?? 0);
-    const duration = Number(nowPlaying.RunTimeTicks ?? 0);
+    const position = s.PlayState?.PositionTicks ?? 0;
+    const duration = nowPlaying.RunTimeTicks ?? 0;
     const progress = duration > 0 ? Math.round((position / duration) * 100) : 0;
 
     const transcode = Boolean(s.TranscodingInfo);
-    const videoStream = ((nowPlaying.MediaStreams as Record<string, unknown>[]) ?? []).find(
-      (m) => m.Type === 'Video',
-    );
+    const videoStream = nowPlaying.MediaStreams?.find((m) => m.Type === 'Video');
     const height = videoStream?.Height;
     const quality = height ? `${height}p` : 'unknown';
 
@@ -36,13 +58,13 @@ export function normalizeMediaSessions(
       : String(nowPlaying.Name ?? 'Unknown');
 
     sessions.push({
-      id: String(s.Id ?? crypto.randomUUID()),
+      id: s.Id,
       title,
       subtitle: [year, quality, transcode ? 'transcode' : 'direct play']
         .filter(Boolean)
         .join(' · '),
-      user: String((s.UserName as string) ?? 'unknown'),
-      device: String((s.Client as string) ?? (s.DeviceName as string) ?? 'unknown'),
+      user: s.UserName ?? 'unknown',
+      device: s.Client ?? s.DeviceName ?? 'unknown',
       progress,
       // Route through the backend proxy so the API key never reaches the browser.
       posterUrl: nowPlaying.Id

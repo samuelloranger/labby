@@ -1,14 +1,16 @@
 import type { DockerContainer, DockerPayload } from '../types';
 import {
+  ContainerListSchema,
   calcCpuPercent,
   type DockerConfig,
   demuxDockerLogs,
   dockerFetch,
   dockerHost,
+  InspectSchema,
   normalizeContainerName,
-  type RawDockerContainer,
+  StatsSchema,
 } from './docker';
-import { soft } from './http';
+import { readJson, soft } from './http';
 
 export type { DockerConfig };
 
@@ -30,7 +32,7 @@ export async function listContainers(
     const all = show === 'all';
     const res = await dockerFetch(base, `/containers/json?all=${all}`);
     if (!res.ok) return { error: `Docker API error: ${res.status}` };
-    const raw = (await res.json()) as RawDockerContainer[];
+    const raw = await readJson(res, 'Docker', ContainerListSchema);
 
     // Fetch per-container stats/inspect in parallel — serial awaits over dozens
     // of containers made the whole payload take seconds to load.
@@ -44,7 +46,9 @@ export async function listContainers(
             const statsRes = await dockerFetch(base, `/containers/${item.Id}/stats?stream=false`, {
               signal: AbortSignal.timeout(2500),
             });
-            if (statsRes.ok) cpuPercent = calcCpuPercent(await statsRes.json());
+            if (statsRes.ok) {
+              cpuPercent = calcCpuPercent(await readJson(statsRes, 'Docker', StatsSchema));
+            }
           } catch {
             cpuPercent = null;
           }
@@ -53,7 +57,10 @@ export async function listContainers(
             const inspectRes = await dockerFetch(base, `/containers/${item.Id}/json`, {
               signal: AbortSignal.timeout(2500),
             });
-            if (inspectRes.ok) exitCode = (await inspectRes.json())?.State?.ExitCode;
+            if (inspectRes.ok) {
+              const inspect = await readJson(inspectRes, 'Docker', InspectSchema);
+              exitCode = inspect.State?.ExitCode ?? undefined;
+            }
           } catch {
             exitCode = undefined;
           }
