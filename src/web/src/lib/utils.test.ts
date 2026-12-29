@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { formatEta, formatReleaseDate, prepareDownloads, resolveIconSrc } from './utils';
+import {
+  formatEta,
+  formatReleaseDate,
+  formatTimestamp,
+  prepareDownloads,
+  resolveIconSrc,
+} from './utils';
 
 describe('resolveIconSrc', () => {
   test('di: resolves local-first with a CDN fallback', () => {
@@ -96,4 +102,25 @@ test('formatReleaseDate keeps a bare date on its own day in every timezone', () 
   }
   expect(formatReleaseDate(null)).toBe('TBD');
   expect(formatReleaseDate('soon')).toBe('TBD');
+});
+
+describe('formatTimestamp', () => {
+  const now = new Date(2030, 5, 15, 12, 0);
+  const iso = (year: number) => new Date(year, 2, 9, 14, 5).toISOString();
+
+  test('shows the date and time, without the current year', () => {
+    const out = formatTimestamp(iso(2030), now);
+    expect(out).toContain('9');
+    expect(out).toContain('05');
+    expect(out).not.toContain('2030');
+    expect(out).not.toContain('T');
+  });
+
+  test('keeps the year when it differs', () => {
+    expect(formatTimestamp(iso(2032), now)).toContain('2032');
+  });
+
+  test('passes through a state that is not a date', () => {
+    expect(formatTimestamp('unavailable', now)).toBe('unavailable');
+  });
 });
