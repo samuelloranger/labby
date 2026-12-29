@@ -17,7 +17,10 @@ const TorrentListSchema = z.array(
   }),
 );
 
-let sid: string | null = null;
+// A login belongs to the server and credentials it came from, never to another.
+let session: { key: string; sid: string } | null = null;
+const sessionKey = (c: QbitConfig) => JSON.stringify([normalizeBase(c.url), c.user, c.pass]);
+const cachedSid = (c: QbitConfig) => (session?.key === sessionKey(c) ? session.sid : null);
 
 async function login(config: QbitConfig): Promise<boolean> {
   const base = normalizeBase(config.url);
@@ -39,7 +42,8 @@ async function login(config: QbitConfig): Promise<boolean> {
       ? res.headers.getSetCookie().join('; ')
       : (res.headers.get('set-cookie') ?? '');
   const match = setCookie.match(/SID=([^;]+)/);
-  sid = match?.[1] ?? null;
+  const sid = match?.[1] ?? null;
+  session = sid ? { key: sessionKey(config), sid } : null;
   // Auth-bypass setups return "Ok." with no cookie and need none.
   return sid !== null || (await res.text()) === 'Ok.';
 }
@@ -49,7 +53,8 @@ async function qbitFetch(config: QbitConfig, path: string, init?: RequestInit): 
   if (!base) throw new Error('QBIT_URL not configured');
 
   const headers = new Headers(init?.headers);
-  if (sid) headers.set('Cookie', `SID=${sid}`);
+  const known = cachedSid(config);
+  if (known) headers.set('Cookie', `SID=${known}`);
 
   let res = await fetch(`${base}${path}`, {
     ...init,
@@ -60,7 +65,9 @@ async function qbitFetch(config: QbitConfig, path: string, init?: RequestInit): 
   if (res.status === 403) {
     const ok = await login(config);
     if (!ok) throw new Error('qBittorrent auth failed');
-    headers.set('Cookie', `SID=${sid}`);
+    const fresh = cachedSid(config);
+    if (fresh) headers.set('Cookie', `SID=${fresh}`);
+    else headers.delete('Cookie');
     res = await fetch(`${base}${path}`, {
       ...init,
       headers,

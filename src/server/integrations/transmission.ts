@@ -34,7 +34,7 @@ async function transmissionRpc(
   method: string,
   arguments_: Record<string, unknown> = {},
 ): Promise<z.output<typeof RpcSchema>> {
-  const url = config.url ?? null;
+  const url = typeof config.url === 'string' && config.url ? config.url : null;
   if (!url) throw new Error('TRANSMISSION_URL not configured');
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };

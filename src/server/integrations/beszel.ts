@@ -45,7 +45,10 @@ type BeszelRecord = z.output<typeof RecordSchema>;
 type SmartAttribute = z.output<typeof AttributeSchema>;
 type SmartDeviceRecord = z.output<typeof DiskSchema>;
 
-let cachedToken: string | null = null;
+// A login belongs to the server and credentials it came from, never to another.
+let session: { key: string; token: string } | null = null;
+const sessionKey = (c: BeszelConfig) => JSON.stringify([normalizeBase(c.url), c.user, c.pass]);
+const cachedToken = (c: BeszelConfig) => (session?.key === sessionKey(c) ? session.token : null);
 
 function clampPercent(n: number): number {
   if (!Number.isFinite(n)) return 0;
@@ -127,8 +130,8 @@ async function authenticate(config: BeszelConfig): Promise<string | null> {
 
   const data = await readJson(res, 'Beszel', AuthSchema);
   if (!data.token) throw new Error('Beszel auth did not return a token');
-  cachedToken = data.token;
-  return cachedToken;
+  session = { key: sessionKey(config), token: data.token };
+  return data.token;
 }
 
 async function beszelFetch(config: BeszelConfig, path: string, retry = true): Promise<Response> {
@@ -136,7 +139,7 @@ async function beszelFetch(config: BeszelConfig, path: string, retry = true): Pr
   if (!base) throw new Error('BESZEL_URL not configured');
 
   const configToken = config.token || null;
-  const token = configToken ?? cachedToken ?? (await authenticate(config));
+  const token = configToken ?? cachedToken(config) ?? (await authenticate(config));
   if (!token) throw new Error('BESZEL_TOKEN or BESZEL_USER/BESZEL_PASS not configured');
 
   const res = await fetch(`${base}${path}`, {
@@ -144,8 +147,8 @@ async function beszelFetch(config: BeszelConfig, path: string, retry = true): Pr
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
-  if (res.status === 401 && cachedToken && retry && !configToken) {
-    cachedToken = null;
+  if (res.status === 401 && cachedToken(config) && retry && !configToken) {
+    session = null;
     return beszelFetch(config, path, false);
   }
 

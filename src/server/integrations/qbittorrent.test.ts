@@ -168,3 +168,25 @@ describe('qBittorrent client', () => {
     expect(captured[0].contentType).toContain('application/x-www-form-urlencoded');
   });
 });
+
+test('a session from one server is never sent to another', async () => {
+  const cookies: Array<[string, string | null]> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    cookies.push([url.host, new Headers(init?.headers).get('Cookie')]);
+    if (url.pathname.endsWith('/auth/login')) {
+      return new Response('Ok.', { headers: { 'Set-Cookie': `SID=from-${url.host}` } });
+    }
+    const signedIn = new Headers(init?.headers).get('Cookie') === `SID=from-${url.host}`;
+    return signedIn ? Response.json([]) : new Response('', { status: 403 });
+  }) as typeof fetch;
+
+  await getQBittorrentTorrents({ url: 'http://old:8080', user: 'u', pass: 'p' });
+  await getQBittorrentTorrents({ url: 'http://new:8080', user: 'u', pass: 'dummy' });
+  globalThis.fetch = originalFetch;
+
+  expect(
+    cookies.filter(([host, cookie]) => host === 'new:8080' && cookie?.includes('old')),
+  ).toEqual([]);
+});
