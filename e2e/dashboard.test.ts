@@ -431,6 +431,39 @@ e2e('Seerr Approve shows only on pending rows, and never when canApprove is fals
   await page.close();
 });
 
+e2e('Home Assistant widget keeps long states inside their rows without hiding names', async () => {
+  const page = await browser.newPage();
+  const entities = [
+    { entityId: 'sensor.bin', name: 'État long', state: 'Collecte des matières recyclables prévue mercredi matin' },
+    { entityId: 'sensor.code', name: 'Code', state: 'x'.repeat(100) },
+  ].map((entity) => ({ ...entity, unit: null, domain: 'sensor' }));
+  await page.route('**/api/integrations', (route) =>
+    route.fulfill({
+      json: [{ id: 97, name: 'Maison', type: 'homeassistant', config: {}, enabled: true, refreshSeconds: 20, position: 0 }],
+    }),
+  );
+  await page.route('**/api/integrations/97/data', (route) => route.fulfill({ json: { entities } }));
+
+  for (const viewport of [
+    { width: 1280, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.goto(BASE, { waitUntil: 'load' });
+    for (const { name } of entities) {
+      const row = page.locator('.row', { hasText: name });
+      const bounds = await row.evaluate((el) => ({
+        nameWidth: el.querySelector('.name')?.clientWidth ?? 0,
+        overflow: el.scrollWidth - el.clientWidth,
+      }));
+      expect(bounds.nameWidth).toBeGreaterThan(0);
+      expect(bounds.overflow).toBeLessThanOrEqual(0);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+  }
+  await page.close();
+});
+
 e2e('Home Assistant widget renders controls only for controllable domains and surfaces action failures', async () => {
   const page = await browser.newPage();
   const payload = {

@@ -204,12 +204,20 @@
 </section>
 
 <style>
+  .row > :global(.ic) {
+    flex: none;
+  }
+  /* Leave room for the name even when a sensor reports a whole sentence. */
+  .row .name {
+    min-width: 30%;
+  }
   .ha-state {
     color: var(--ink);
     font-size: 0.88rem;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    text-align: end;
   }
   .row.bad .ha-state {
     color: var(--down);
