@@ -456,12 +456,34 @@ test('POST /api/integrations/homeassistant/entities lists devices for new and ex
     expect(seenAuth).toEqual(['Bearer stored-secret-token']);
     expect(JSON.stringify(editBody)).not.toContain('stored-secret-token');
 
-    // A different URL in the body must not redirect the stored token: the
-    // stored URL wins and the upstream call goes to the stored host.
+    // Changed URL + typed token: the typed pair is used, never the stored one.
+    seenAuth.length = 0;
     seenUrls.length = 0;
-    const redirected = await postEntities({ id: row.id, url: 'http://evil.test:8123' });
-    expect(redirected.status).toBe(200);
+    const moved = await postEntities({
+      id: row.id,
+      url: 'http://ha-new.test:8123',
+      token: 'typed-token',
+    });
+    expect(moved.status).toBe(200);
+    expect(seenUrls).toEqual(['http://ha-new.test:8123/api/states']);
+    expect(seenAuth).toEqual(['Bearer typed-token']);
+
+    // Changed URL + blank token: the stored token must not follow the new URL,
+    // so nothing is sent upstream and the message says what to do.
+    seenUrls.length = 0;
+    const redirected = await postEntities({ id: row.id, url: 'http://evil.test:8123', token: ' ' });
+    expect(redirected.status).toBe(400);
+    expect(((await redirected.json()) as any).error).toBe(
+      'The URL changed. Enter a token to load devices from the new URL.',
+    );
+    expect(seenUrls).toEqual([]);
+
+    // Blank token + the stored URL retyped with a trailing slash still loads.
+    seenAuth.length = 0;
+    const unchanged = await postEntities({ id: row.id, url: ' http://ha.test:8123/ ' });
+    expect(unchanged.status).toBe(200);
     expect(seenUrls).toEqual(['http://ha.test:8123/api/states']);
+    expect(seenAuth).toEqual(['Bearer stored-secret-token']);
 
     // Unknown id and wrong-type row are both 404.
     expect((await postEntities({ id: 999999 })).status).toBe(404);
