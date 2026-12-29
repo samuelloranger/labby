@@ -74,6 +74,23 @@ function publicIntegration(row: IntegrationRow): IntegrationRow {
   return { ...row, config };
 }
 
+const hasText = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+
+// A stored secret only ever goes to the URL it was saved for, so an edited URL needs
+// each one typed again. Returns the first field still missing.
+function secretToRetype(
+  existing: IntegrationRow,
+  requestedType: string,
+  config: Record<string, unknown>,
+) {
+  if (existing.type !== requestedType) return undefined;
+  const base = (url: unknown) => normalizeBase(url as string | undefined);
+  if (base(config.url) === base(existing.config.url)) return undefined;
+  return INTEGRATIONS[existing.type as IntegrationType]?.fields.find(
+    (field) => field.secret && hasText(existing.config[field.key]) && !hasText(config[field.key]),
+  );
+}
+
 function preserveSecrets(
   existing: IntegrationRow,
   requestedType: string,
@@ -154,6 +171,11 @@ app.put('/api/integrations/:id', async (c) => {
   const existing = getIntegration(id);
   if (!existing) return c.json({ error: 'Not found' }, 404);
   if (nameTaken(b.name, id)) return duplicateNameResponse(c);
+  const retype = secretToRetype(existing, b.type, b.config ?? {});
+  if (retype) {
+    const error = `The URL changed, so enter the ${retype.label} again.`;
+    return c.json({ error, field: retype.key }, 400);
+  }
   let row: IntegrationRow | null;
   try {
     row = updateIntegration(id, {

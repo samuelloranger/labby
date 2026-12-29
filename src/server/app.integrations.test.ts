@@ -604,3 +604,44 @@ test('integration create/update/restore reject bad refreshSeconds, types and mal
     deleteIntegration(id);
   }
 });
+
+test('a stored secret never follows an edited URL', async () => {
+  cleanup();
+  let id: number | undefined;
+  const send = (method: string, path: string, config: Record<string, unknown>) =>
+    app.request(path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: TEST_NAME, type: 'qbittorrent', config, enabled: true }),
+    });
+  const stored = () => listIntegrations().find((row) => row.id === id)?.config;
+  try {
+    const created = await send('POST', '/api/integrations', {
+      url: 'http://qbit:8080',
+      user: 'sam',
+      pass: 'stored-secret',
+    });
+    id = ((await created.json()) as any).id;
+    const edit = (config: Record<string, unknown>) =>
+      send('PUT', `/api/integrations/${id}`, config);
+
+    for (const url of ['http://elsewhere:8080', '']) {
+      const refused = await edit({ url, user: 'sam', pass: '' });
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toEqual({
+        error: 'The URL changed, so enter the Password again.',
+        field: 'pass',
+      });
+      expect(stored()).toMatchObject({ url: 'http://qbit:8080', pass: 'stored-secret' });
+    }
+
+    expect((await edit({ url: 'http://qbit:8080/', user: 'sam', pass: '' })).status).toBe(200);
+    expect(stored()?.pass).toBe('stored-secret');
+
+    const moved = await edit({ url: 'http://elsewhere:8080', user: 'sam', pass: 'new-secret' });
+    expect(moved.status).toBe(200);
+    expect(stored()).toMatchObject({ url: 'http://elsewhere:8080', pass: 'new-secret' });
+  } finally {
+    if (id !== undefined) deleteIntegration(id);
+  }
+});
