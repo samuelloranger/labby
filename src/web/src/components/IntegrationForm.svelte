@@ -574,7 +574,7 @@
                 {haLoading ? 'Loading devices…' : 'Load devices from Home Assistant'}
               </button>
               {#if row}
-                <p class="ha-picker-hint">Loading uses the saved URL and token when the token field is blank.</p>
+                <p class="ha-picker-hint">A blank token uses the saved one, for the saved URL only.</p>
               {/if}
               {#if haError}
                 <p class="state-msg error" role="alert">{haError}</p>
