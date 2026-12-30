@@ -1,16 +1,28 @@
 name: Publish Docker Image
 
+# Version tags publish a release image; every push to main publishes :next.
 on:
   push:
+    branches: [main]
     tags:
       - 'v*.*.*'
+
+# One publish at a time per ref, so an older build cannot overwrite a newer :next.
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  # :next can be auto-deployed, so nothing is published unless CI passes.
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build-and-push:
+    needs: checks
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -38,6 +50,7 @@ jobs:
             type=semver,pattern={{major}}
             type=ref,event=branch
             type=sha
+            type=raw,value=next,enable=${{ github.ref == 'refs/heads/main' }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -55,6 +68,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
 
   update-screenshot:
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write

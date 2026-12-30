@@ -57,6 +57,8 @@ services:
       - ./config:/app/config
 ```
 
+`:latest` is the newest release. `:next` is built from every push to `main` once CI passes: newer, unreleased, and it may apply database migrations that an older image cannot read.
+
 Open `http://localhost:8080`, then add your service URLs and credentials on the **Manage Services** page (the Database icon in the header). On first run Labby seeds its SQLite DB (`config/labby.db`) with a default layout via built-in migrations; everything you configure is stored there, in the mounted `config/` volume.
 
 > **`config/` must be writable by the user the container runs as.** If the DB errors with `SQLITE_READONLY`, set `user: "<uid>:<gid>"` in `docker-compose.yml` to match the owner of `config/`. Without OIDC or password login configured, keep Labby behind a LAN/VPN reverse proxy (see [Security](#security)).
