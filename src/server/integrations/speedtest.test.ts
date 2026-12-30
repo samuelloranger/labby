@@ -39,7 +39,7 @@ describe('Speedtest Tracker client', () => {
               ping: 18.2,
               download: 56_250_000,
               upload: 25_000_000,
-              created_at: '2026-06-17T11:00:00.000Z',
+              created_at: '2026-06-17 11:00:00',
             },
           ],
         });
@@ -58,6 +58,41 @@ describe('Speedtest Tracker client', () => {
       expect(result.latest?.upload).toBe(250_000_000);
       expect(result.history.length).toBe(2);
       expect(result.history[1].id).toBe(9);
+      expect(result.history[1].createdAt).toBe('2026-06-17T11:00:00Z');
+    }
+  });
+
+  test('uses Ookla UTC times and the nearest rounded offset for failed runs', async () => {
+    const data = [
+      {
+        id: 4,
+        created_at: '2026-06-18 10:00:00',
+        data: { timestamp: '2026-06-18T10:00:00Z' },
+      },
+      { id: 3, created_at: '2026-06-17 12:15:00', data: null },
+      {
+        id: 2,
+        created_at: '2026-06-17 12:00:21',
+        data: { timestamp: '2026-06-17T10:00:00Z' },
+      },
+      { id: 1, created_at: '2026-06-17T09:00:00Z' },
+    ];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = mock(async () => Response.json({ data })) as unknown as typeof fetch;
+    try {
+      const result = await getSpeedtestSummary({
+        url: 'http://speedtest.test',
+        apiToken: 'test_token',
+      });
+      if ('error' in result) throw new Error(result.error);
+      expect(result.history.map((run) => run.createdAt)).toEqual([
+        '2026-06-18T10:00:00Z',
+        '2026-06-17T10:15:00.000Z',
+        '2026-06-17T10:00:00Z',
+        '2026-06-17T09:00:00Z',
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 
