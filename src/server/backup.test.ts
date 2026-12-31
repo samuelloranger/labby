@@ -524,7 +524,36 @@ test('POST /api/restore rejects a malformed payload with 400 and leaves the DB i
     }),
   });
   expect(res.status).toBe(400);
+  expect((await res.json()) as { error: string }).toEqual({
+    error: "This file isn't a Labby backup (invalid or incomplete backup)",
+  });
   expect(listIntegrations().length).toBe(before);
+});
+
+test('POST /api/restore answers plain messages for files that are not backups', async () => {
+  const before = listIntegrations();
+  const errorOf = async (body: string) => {
+    const res = await app.request('/api/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    expect(res.status).toBe(400);
+    return ((await res.json()) as { error: string }).error;
+  };
+
+  // A truncated export: a valid prefix cut off mid-JSON.
+  expect(await errorOf('{"version": 1, "dashboard":')).toBe(
+    "This file isn't a Labby backup (not valid JSON)",
+  );
+  expect(await errorOf('null')).toBe("This file isn't a Labby backup (expected a JSON object)");
+  expect(await errorOf(JSON.stringify({ dashboard: null, integrations: [] }))).toBe(
+    "This file isn't a Labby backup (missing or unknown version)",
+  );
+  expect(await errorOf(JSON.stringify({ version: 3, dashboard: null, integrations: [] }))).toBe(
+    "This file isn't a Labby backup (missing or unknown version)",
+  );
+  expect(listIntegrations()).toEqual(before);
 });
 
 test('POST /api/restore round-trips a valid version 1 plaintext backup', async () => {
