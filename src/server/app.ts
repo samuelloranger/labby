@@ -567,13 +567,29 @@ function duplicateNameResponse(c: Context) {
   return c.json({ error: 'An integration with this name already exists', field: 'name' }, 409);
 }
 
+// A rejected restore is a wrong file, not a server fault: answer with plain copy
+// instead of the schema validator's internal text.
+function invalidBackupMessage(backup: unknown): string {
+  if (typeof backup !== 'object' || backup === null || Array.isArray(backup)) {
+    return "This file isn't a Labby backup (expected a JSON object)";
+  }
+  const version = (backup as { version?: unknown }).version;
+  if (version !== 1 && version !== 2) {
+    return "This file isn't a Labby backup (missing or unknown version)";
+  }
+  return "This file isn't a Labby backup (invalid or incomplete backup)";
+}
+
 app.post('/api/restore', async (c) => {
-  const raw = await c.req.json().catch(() => null);
+  const raw = await c.req.json().catch(() => undefined);
+  if (raw === undefined) {
+    return c.json({ error: "This file isn't a Labby backup (not valid JSON)" }, 400);
+  }
   const unwrapped = unwrapRestoreBody(raw);
   if (!unwrapped.ok) return c.json({ error: unwrapped.error }, 400);
   const parsed = RestoreSchema.safeParse(unwrapped.backup);
   if (!parsed.success) {
-    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid backup file' }, 400);
+    return c.json({ error: invalidBackupMessage(unwrapped.backup) }, 400);
   }
   const decrypted = decryptBackup(parsed.data, unwrapped.passphrase);
   if (!decrypted.ok) {
