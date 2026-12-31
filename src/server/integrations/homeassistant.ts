@@ -1,9 +1,10 @@
+import { z } from 'zod';
 import type {
   HomeAssistantEntity,
   HomeAssistantEntityListPayload,
   HomeAssistantPayload,
 } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
+import { normalizeBase, readJson, soft, TIMEOUT_MS } from './http';
 
 export type HomeAssistantConfig = {
   url?: string;
@@ -11,12 +12,6 @@ export type HomeAssistantConfig = {
   entities?: string[];
   max?: number | string;
 };
-
-function record(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 function str(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -76,11 +71,19 @@ function unavailableEntity(entityId: string): HomeAssistantEntity {
   };
 }
 
-function stateString(value: unknown): string {
+function stateString(value: string | number | boolean | null | undefined): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   return 'unknown';
 }
+
+const EntityStateSchema = z.object({
+  entity_id: z.string().nullish(),
+  state: z.union([z.string(), z.number(), z.boolean()]).nullish(),
+  attributes: z.record(z.string(), z.unknown()).nullish(),
+});
+
+type ParsedEntity = z.output<typeof EntityStateSchema>;
 
 // Shared config resolution for the read, list, and service-call flows.
 // Config records are arbitrary JSON, so non-string url/token degrade to
@@ -97,11 +100,11 @@ function resolveConfig(
   return { base, token };
 }
 
-// Parse one HA state object defensively; raw attributes beyond the fields
-// below are dropped, never forwarded.
-function parseEntity(raw: Record<string, unknown>, fallbackId: string): HomeAssistantEntity {
+// Map one validated HA state object; raw attributes beyond the fields below
+// are dropped, never forwarded.
+function parseEntity(raw: ParsedEntity, fallbackId: string): HomeAssistantEntity {
   const resolvedId = str(raw.entity_id) ?? fallbackId;
-  const attributes = record(raw.attributes) ?? {};
+  const attributes = raw.attributes ?? {};
   const deviceClass = str(attributes.device_class);
   return {
     entityId: resolvedId,
@@ -128,15 +131,8 @@ async function fetchEntity(
   if (res.status === 404) return unavailableEntity(entityId);
   if (!res.ok) throw new Error(`Home Assistant error: ${res.status}`);
 
-  let body: unknown;
-  try {
-    body = await res.json();
-  } catch {
-    throw new Error('Home Assistant returned an invalid response');
-  }
-  const raw = record(body);
-  if (!raw) throw new Error('Home Assistant returned an invalid response');
-  return parseEntity(raw, entityId);
+  const body = await readJson(res, 'Home Assistant', EntityStateSchema);
+  return parseEntity(body, entityId);
 }
 
 function resolveWanted(ids: string[], max: unknown): string[] {
@@ -202,22 +198,17 @@ export async function listHomeAssistantEntities(
     }
     if (!res.ok) throw new Error(`Home Assistant error: ${res.status}`);
 
-    let body: unknown;
-    try {
-      body = await res.json();
-    } catch {
-      throw new Error('Home Assistant returned an invalid response');
-    }
-    if (!Array.isArray(body)) throw new Error('Home Assistant returned an invalid response');
+    const body = await readJson(res, 'Home Assistant', z.array(z.unknown()));
 
     const seen = new Set<string>();
     const entities: HomeAssistantEntity[] = [];
     for (const entry of body) {
-      const raw = record(entry);
-      const entityId = raw ? str(raw.entity_id) : null;
-      if (!raw || !entityId || seen.has(entityId)) continue;
+      const parsed = EntityStateSchema.safeParse(entry);
+      if (!parsed.success) continue;
+      const entityId = str(parsed.data.entity_id);
+      if (!entityId || seen.has(entityId)) continue;
       seen.add(entityId);
-      entities.push(parseEntity(raw, entityId));
+      entities.push(parseEntity(parsed.data, entityId));
     }
     entities.sort(
       (a, b) =>

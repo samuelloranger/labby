@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type AdGuardData, type WidgetState } from '$lib/stores';
   import { formatNumber } from '$lib/utils';
 
@@ -37,6 +38,10 @@
       {title}
     </span>
   </div>
+
+  {#if state.error && state.data}
+    <StaleNotice error={state.error} {integrationId} {title} />
+  {/if}
 
   {#if state.loading && !state.data}
     <div class="skeleton" style="height:120px"></div>

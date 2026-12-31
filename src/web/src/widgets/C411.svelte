@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type C411Data, type WidgetState } from '$lib/stores';
 
   let { title, integrationId }: { title: string; integrationId: number } = $props();
@@ -36,6 +37,9 @@
     <h2><img class="service-logo" src="/icons/c411.png" alt="C411" width="80" height="32" />{#if title !== 'C411'}<span>{title}</span>{/if}</h2>
     <a href="https://c411.org/user/profile" target="_blank" rel="noopener noreferrer" aria-label="Open C411 profile"><Icon icon="lucide:external-link" fallback="external-link" size={16} /></a>
   </header>
+  {#if state.error && data}
+    <StaleNotice error={state.error} {integrationId} {title} />
+  {/if}
   {#if state.loading && !data}
     <div class="loading" role="status" aria-label="Loading C411 profile">
       <div class="person"><div class="avatar skeleton"></div><div class="loading-name"><div class="skeleton"></div><div class="skeleton short"></div></div></div>
@@ -44,9 +48,7 @@
   {:else if state.error && !data}
     <p class="notice" role="alert">{state.error}</p>
   {:else if data}
-    {#if state.error}
-      <p class="notice" role="alert">{state.error} · Showing last successful update</p>
-    {:else if state.stale}
+    {#if state.stale}
       <p class="notice" role="status">Connection lost. Showing last successful update.</p>
     {/if}
     <div class="person">

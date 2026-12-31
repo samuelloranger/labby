@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type WeatherLocationData, type WidgetState } from '$lib/stores';
   import { tempUnit, weatherIconUrl, windLabel, windUnit } from '$lib/utils';
 
@@ -25,6 +26,10 @@
       {/if}
     </span>
   </div>
+
+  {#if state.error && data}
+    <StaleNotice error={state.error} {integrationId} {title} />
+  {/if}
 
   {#if state.loading && !data}
     <div class="skeleton" style="height:140px"></div>

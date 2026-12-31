@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type SiteWatcherData, type WidgetState } from '$lib/stores';
   import { pulseOnChange } from '$lib/motion';
 
@@ -48,6 +49,10 @@
       <span class="meta">{available} / {domains.length} available</span>
     {/if}
   </div>
+
+  {#if state.error && data}
+    <StaleNotice error={state.error} {integrationId} {title} />
+  {/if}
 
   {#if state.loading && !data}
     <div class="skeleton" style="height:160px"></div>

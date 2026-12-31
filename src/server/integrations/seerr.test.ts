@@ -428,7 +428,7 @@ describe('Seerr client', () => {
       }),
       async () => {
         expect(await getSeerrRequests({ url: 'http://seerr.test', apiKey: 'test-key' })).toEqual({
-          error: 'Seerr returned an invalid response',
+          error: 'Seerr returned an invalid response (not JSON)',
         });
       },
     );
@@ -441,7 +441,21 @@ describe('Seerr client', () => {
       }),
       async () => {
         expect(await getSeerrRequests({ url: 'http://seerr.test', apiKey: 'test-key' })).toEqual({
-          error: 'Seerr returned an invalid response',
+          error: 'Seerr returned an unexpected response (expected object, received array)',
+        });
+      },
+    );
+    await withFetch(
+      router(seen, {
+        '/api/v1/request': async (url) =>
+          url.searchParams.get('filter') === 'pending'
+            ? Response.json(PENDING_PAYLOAD)
+            : Response.json({ pageInfo: { results: 3 } }),
+      }),
+      async () => {
+        expect(await getSeerrRequests({ url: 'http://seerr.test', apiKey: 'test-key' })).toEqual({
+          error:
+            'Seerr returned an unexpected response (results: expected array, received undefined)',
         });
       },
     );

@@ -385,6 +385,19 @@ function patchStore(id: number, data: unknown) {
   store.set({ loading: false, error: null, stale: false, data });
 }
 
+// Explicit user retry: ask the server to poll now instead of waiting for the
+// next scheduler tick. The refreshed payload is also broadcast over SSE, so
+// every open tab recovers together.
+export async function retryIntegration(id: number): Promise<void> {
+  try {
+    const res = await fetch(`/api/integrations/${id}/refresh`, { method: 'POST' });
+    if (!res.ok) return;
+    patchStore(id, await res.json());
+  } catch {
+    // Keep the last error visible; the next explicit retry can try again.
+  }
+}
+
 function detachIntegrationListeners(source: EventSource) {
   for (const [id, handler] of eventListeners) {
     source.removeEventListener(`int:${id}`, handler);

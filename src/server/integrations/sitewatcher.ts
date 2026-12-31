@@ -1,11 +1,31 @@
+import { z } from 'zod';
 import type { SiteWatcherDomain, SiteWatcherPayload } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
+import { normalizeBase, readJson, scalar, soft, TIMEOUT_MS } from './http';
 
 export type SiteWatcherConfig = {
   url?: string;
   days?: number | string;
   max?: number;
 };
+
+const TotalsSchema = z
+  .object({
+    successful: scalar,
+    failed: scalar,
+    sample_count: scalar,
+    success_percent: scalar,
+  })
+  .nullish();
+
+// A published status page always has a domains array; missing it means the
+// response is not a status payload, not an empty board. Entries stay tolerant
+// because one malformed row should not discard the healthy ones.
+const StatusSchema = z.object({
+  days: scalar,
+  timezone: z.string().nullish(),
+  totals: TotalsSchema,
+  domains: z.array(z.unknown()),
+});
 
 // A published SiteWatcher status page only accepts these windows (its
 // /data endpoint 404s on anything else), so snap every other value to 1.
@@ -88,16 +108,8 @@ export async function getSiteWatcherStatus(
     });
     if (!res.ok) return { error: `SiteWatcher error: ${res.status}` };
 
-    let body: unknown;
-    try {
-      body = await res.json();
-    } catch {
-      return { error: 'SiteWatcher returned an invalid response' };
-    }
-    const raw = record(body);
-    if (!raw) return { error: 'SiteWatcher returned an invalid response' };
-
-    const totals = record(raw.totals);
+    const raw = await readJson(res, 'SiteWatcher', StatusSchema);
+    const totals = raw.totals;
     const successful = count(totals?.successful);
     const failed = count(totals?.failed);
     // Upstream sends success_percent: null when nothing was sampled yet;
@@ -109,7 +121,7 @@ export async function getSiteWatcherStatus(
         : null);
 
     const domains: SiteWatcherDomain[] = [];
-    for (const entry of Array.isArray(raw.domains) ? raw.domains : []) {
+    for (const entry of raw.domains) {
       const item = record(entry);
       const domain = typeof item?.domain === 'string' ? item.domain.trim() : '';
       if (!item || !domain) continue;

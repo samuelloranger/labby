@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type SabnzbdData, type WidgetState } from '$lib/stores';
   import { clampPercent, formatBytesPerSec } from '$lib/utils';
   import { motionMs } from '$lib/motion';
@@ -68,6 +69,10 @@
       </span>
     {/if}
   </div>
+
+  {#if state.error && state.data}
+    <StaleNotice error={state.error} {integrationId} {title} />
+  {/if}
 
   {#if state.loading && !state.data}
     <div class="skeleton" style="height:72px"></div>

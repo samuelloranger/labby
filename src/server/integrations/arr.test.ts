@@ -94,6 +94,47 @@ describe('Arr client', () => {
     }
   });
 
+  test('asks Sonarr for embedded series but leaves Radarr calendar parameters alone', async () => {
+    const seen: string[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = mock(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      seen.push(url.toString());
+      if (url.pathname.endsWith('/system/status')) return Response.json({ version: '4.0' });
+      if (url.pathname.endsWith('/queue')) return Response.json({ records: [] });
+      if (url.pathname.endsWith('/wanted/missing')) return Response.json({ totalRecords: 0 });
+      if (url.pathname.endsWith('/calendar')) {
+        if (url.hostname === 'sonarr.test') {
+          expect(url.searchParams.get('includeSeries')).toBe('true');
+          return Response.json([
+            {
+              id: 1,
+              seasonNumber: 1,
+              episodeNumber: 2,
+              airDateUtc: '2026-07-02',
+              series: { title: 'Real Series Title' },
+            },
+          ]);
+        }
+        expect(url.searchParams.has('includeSeries')).toBe(false);
+        return Response.json([]);
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    try {
+      const radarr = await getArrSummary({ url: 'http://radarr.test', apiKey: 'key' }, 'radarr');
+      const sonarr = await getArrSummary({ url: 'http://sonarr.test', apiKey: 'key' }, 'sonarr');
+      expect('upcoming' in radarr && radarr.upcoming).toEqual([]);
+      expect('upcoming' in sonarr && sonarr.upcoming[0].title).toBe('Real Series Title S01E02');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(
+      seen.some((u) => u.startsWith('http://radarr.test') && u.includes('includeSeries')),
+    ).toBe(false);
+  });
+
   test('returns error on failed status fetch', async () => {
     const config: ArrConfig = { url: 'http://radarr.test', apiKey: 'key' };
 

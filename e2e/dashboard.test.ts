@@ -550,6 +550,72 @@ e2e('Home Assistant widget renders controls only for controllable domains and su
   await page.close();
 });
 
+e2eLocalOnly('a failed refresh keeps last data visible, marks it stale and recovers on retry', async () => {
+  let healthy = true;
+  const upstream = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname !== '/data') return new Response('not found', { status: 404 });
+      if (!healthy) return new Response('upstream unavailable', { status: 503 });
+      return Response.json({
+        days: 1,
+        totals: { successful: 9, failed: 1, sample_count: 10, success_percent: 90 },
+        domains: [
+          {
+            domain: 'example.test',
+            current_state: 'available',
+            totals: { success_percent: 90, sample_count: 10 },
+          },
+        ],
+      });
+    },
+  });
+  const name = 'Stale Widget E2E';
+  let id: number | null = null;
+  try {
+    const createRes = await fetch(`${BASE}/api/integrations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        type: 'sitewatcher',
+        enabled: true,
+        refreshSeconds: 300,
+        config: { url: `http://127.0.0.1:${upstream.port}` },
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    id = ((await createRes.json()) as { id: number }).id;
+
+    const page = await browser.newPage();
+    try {
+      await page.goto(BASE, { waitUntil: 'load' });
+      const card = page.locator('.card', { hasText: name }).first();
+      await card.getByText('example.test', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+      expect(await card.getByRole('alert').count()).toBe(0);
+
+      healthy = false;
+      await fetch(`${BASE}/api/integrations/${id}/refresh`, { method: 'POST' });
+      const alert = card.getByRole('alert');
+      await alert.waitFor({ state: 'visible', timeout: 10_000 });
+      expect(await alert.innerText()).toContain('SiteWatcher error: 503');
+      expect(await card.getByText('example.test', { exact: true }).isVisible()).toBe(true);
+
+      // Heal upstream and use the widget's retry action to recover.
+      healthy = true;
+      await card.getByRole('button', { name: /Retry/ }).click();
+      await alert.waitFor({ state: 'detached', timeout: 10_000 });
+      expect(await card.getByText('example.test', { exact: true }).isVisible()).toBe(true);
+    } finally {
+      await page.close();
+    }
+  } finally {
+    if (id !== null) await fetch(`${BASE}/api/integrations/${id}`, { method: 'DELETE' });
+    upstream.stop(true);
+  }
+}, 40_000);
+
 e2eLocalOnly('Home Assistant picker loads entities and saves the selection into config entities', async () => {
   const page = await browser.newPage();
   const name = 'HA Picker E2E';
@@ -980,7 +1046,7 @@ e2e('a very long unbroken integration name wraps inside its card, widget and set
 
     // the torrent list modal takes the same name as its title: the panel,
     // its meta line and the close button must stay inside the viewport
-    const torrentCard = page.locator('button.card.summary-card');
+    const torrentCard = page.locator('.summary-card-open');
     const modal = page.locator('dialog.modal-panel');
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 844 });

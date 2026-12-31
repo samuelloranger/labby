@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import Modal from '../components/Modal.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type DownloadsData, type WidgetState } from '$lib/stores';
   import { clampPercent, formatBytesPerSec, formatEta, isSeedingTorrent, prepareDownloads } from '$lib/utils';
   import { motionMs } from '$lib/motion';
@@ -67,34 +68,44 @@
   }
 </script>
 
-<button class="card summary-card" onclick={() => (listOpen = true)} disabled={!state.data} class:stale={state.stale}>
-  <div class="chead">
-    <span class="ti">
-      <span class="ibox"><Icon {icon} fallback="download" size={20} /></span>
-      {title}
-    </span>
-    {#if state.data}
-      <span class="meta">↓ {formatBytesPerSec(state.data.aggregateDlSpeed)} · ↑ {formatBytesPerSec(state.data.aggregateUpSpeed)}</span>
-    {/if}
-  </div>
-
-  {#if state.loading && !state.data}
-    <!-- 103px = gauges (64) + card-cta (25.09, a line-height fraction) + its
-         14px margin: the exact height of the body this replaces, which does not
-         vary with the payload — the card shows two numbers whether there are
-         three torrents or four hundred. Measured, not guessed; being 32px short
-         here was moving every card below it on load. -->
-    <div class="skeleton" style="height:103px"></div>
-  {:else if state.error && !state.data}
-    <p class="state-msg error" role="alert"><span class="dot down" aria-hidden="true"></span>{state.error}</p>
-  {:else}
-    <div class="gauges">
-      <div class="gauge"><div class="v accent">{counts.downloading}</div><div class="k">Downloading</div></div>
-      <div class="gauge"><div class="v">{counts.seeding}</div><div class="k">Seeding</div></div>
-    </div>
-    <div class="card-cta">View torrents →</div>
+<section class="card summary-card" class:stale={state.stale}>
+  {#if state.error && state.data}
+    <StaleNotice error={state.error} {integrationId} {title} />
   {/if}
-</button>
+  <button
+    type="button"
+    class="summary-card-open"
+    onclick={() => (listOpen = true)}
+    disabled={!state.data}
+  >
+    <div class="chead">
+      <span class="ti">
+        <span class="ibox"><Icon {icon} fallback="download" size={20} /></span>
+        {title}
+      </span>
+      {#if state.data}
+        <span class="meta">↓ {formatBytesPerSec(state.data.aggregateDlSpeed)} · ↑ {formatBytesPerSec(state.data.aggregateUpSpeed)}</span>
+      {/if}
+    </div>
+
+    {#if state.loading && !state.data}
+      <!-- 103px = gauges (64) + card-cta (25.09, a line-height fraction) + its
+           14px margin: the exact height of the body this replaces, which does not
+           vary with the payload — the card shows two numbers whether there are
+           three torrents or four hundred. Measured, not guessed; being 32px short
+           here was moving every card below it on load. -->
+      <div class="skeleton" style="height:103px"></div>
+    {:else if state.error && !state.data}
+      <p class="state-msg error" role="alert"><span class="dot down" aria-hidden="true"></span>{state.error}</p>
+    {:else}
+      <div class="gauges">
+        <div class="gauge"><div class="v accent">{counts.downloading}</div><div class="k">Downloading</div></div>
+        <div class="gauge"><div class="v">{counts.seeding}</div><div class="k">Seeding</div></div>
+      </div>
+      <div class="card-cta">View torrents →</div>
+    {/if}
+  </button>
+</section>
 
 {#if listOpen}
   <Modal title={title} meta={`${allTorrents.length} torrents`} onClose={() => (listOpen = false)}>

@@ -234,6 +234,16 @@ app.get('/api/integrations/:id/data', async (c) => {
   return c.json(await def.fetch(row.config));
 });
 
+// Manual retry from a widget: poll now and publish the fresh payload to every
+// SSE listener instead of waiting for the next scheduler tick.
+app.post('/api/integrations/:id/refresh', async (c) => {
+  const id = Number(c.req.param('id'));
+  const row = getIntegration(id);
+  if (!row) return c.json({ error: 'Not found' }, 404);
+  await refreshIntegration(id);
+  return c.json(hub.getSnapshot().get(`int:${id}`) ?? { error: 'Integration is not running' });
+});
+
 // Entity picker source for the Home Assistant form: lists HA entities for the
 // typed { url, token }. When editing, the token field is blank by design
 // (secrets are never returned to the browser), so a blank token plus { id } uses

@@ -1,5 +1,6 @@
+import { z } from 'zod';
 import type { SeerrPayload, SeerrRequest } from '../types';
-import { normalizeBase, soft, TIMEOUT_MS } from './http';
+import { normalizeBase, readJson, scalar, soft, TIMEOUT_MS, text } from './http';
 
 export type SeerrConfig = {
   url?: string;
@@ -120,9 +121,28 @@ function requestedByOf(raw: Record<string, unknown>): string | null {
   return str(user.username) ?? str(user.plexUsername) ?? str(user.jellyfinUsername);
 }
 
-function pageInfoResults(body: Record<string, unknown>): number | null {
-  const pageInfo = record(body.pageInfo);
-  return count(pageInfo?.results) ?? count(pageInfo?.totalResults);
+// The request list always carries a results array; pageInfo is exercised
+// defensively because older/simpler responses may omit the count envelope.
+const RequestListSchema = z.object({
+  pageInfo: z
+    .object({
+      results: scalar,
+      totalResults: scalar,
+    })
+    .nullish(),
+  results: z.array(z.unknown()),
+});
+
+const AuthMeSchema = z.object({ permissions: scalar });
+
+const DetailSchema = z.object({
+  title: text,
+  name: text,
+  posterPath: text,
+});
+
+function pageInfoResults(body: z.output<typeof RequestListSchema>): number | null {
+  return count(body.pageInfo?.results) ?? count(body.pageInfo?.totalResults);
 }
 
 // Shared config resolution for the read flow and the approve action.
@@ -184,17 +204,13 @@ export async function getSeerrRequests(
   if ('error' in resolved) return resolved;
   const { base, key } = resolved;
 
-  async function fetchJson(path: string): Promise<unknown> {
+  async function fetchJson<S extends z.ZodType>(path: string, schema: S): Promise<z.output<S>> {
     const res = await fetch(`${base}${path}`, {
       headers: { 'X-Api-Key': key, Accept: 'application/json' },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`Seerr error: ${res.status}`);
-    try {
-      return await res.json();
-    } catch {
-      throw new Error('Seerr returned an invalid response');
-    }
+    return readJson(res, 'Seerr', schema);
   }
 
   // The /request list joins media rows that carry only tmdbId/tvdbId and
@@ -227,8 +243,7 @@ export async function getSeerrRequests(
     if (inflight) return inflight;
     const pending = (async (): Promise<MediaDetail | null> => {
       try {
-        const body = record(await fetchJson(`/api/v1/${type}/${tmdbId}`));
-        if (!body) return null;
+        const body = await fetchJson(`/api/v1/${type}/${tmdbId}`, DetailSchema);
         return {
           title: str(body.title) ?? str(body.name),
           posterUrl: posterUrl(body.posterPath),
@@ -257,20 +272,22 @@ export async function getSeerrRequests(
     // permission. With the setting off, auth/me is not called at all.
     const allowApprove = config.allowApprove === true;
     const [recentSettled, pendingSettled, meSettled] = await Promise.allSettled([
-      fetchJson(`/api/v1/request?take=${take}&skip=0&sort=added&sortDirection=desc`),
-      fetchJson('/api/v1/request?filter=pending&take=1&skip=0'),
-      allowApprove ? fetchJson('/api/v1/auth/me') : Promise.resolve(null),
+      fetchJson(
+        `/api/v1/request?take=${take}&skip=0&sort=added&sortDirection=desc`,
+        RequestListSchema,
+      ),
+      fetchJson('/api/v1/request?filter=pending&take=1&skip=0', RequestListSchema),
+      allowApprove ? fetchJson('/api/v1/auth/me', AuthMeSchema) : Promise.resolve(null),
     ]);
 
     if (recentSettled.status === 'rejected') throw recentSettled.reason;
-    const recentBody = record(recentSettled.value);
-    if (!recentBody) throw new Error('Seerr returned an invalid response');
+    const recentBody = recentSettled.value;
 
     // Pending count is its own filtered query (pageInfo.results is the total
     // match count); if it fails the list still renders with pending: null.
     const pending =
-      pendingSettled.status === 'fulfilled'
-        ? pageInfoResults(record(pendingSettled.value) ?? {})
+      pendingSettled.status === 'fulfilled' && pendingSettled.value !== null
+        ? pageInfoResults(pendingSettled.value)
         : null;
 
     // Fail closed: a failed auth/me, or a missing/non-numeric permissions
@@ -278,8 +295,8 @@ export async function getSeerrRequests(
     // hasPermission() lets ADMIN bypass, so bit 2 alone is enough, as is
     // MANAGE_REQUESTS (the bit the approve route itself requires).
     let canApprove = false;
-    if (allowApprove && meSettled.status === 'fulfilled') {
-      const permissions = record(meSettled.value)?.permissions;
+    if (allowApprove && meSettled.status === 'fulfilled' && meSettled.value !== null) {
+      const permissions = meSettled.value.permissions;
       if (typeof permissions === 'number' && Number.isInteger(permissions) && permissions >= 0) {
         canApprove =
           (permissions & PERMISSION_ADMIN) !== 0 ||
@@ -287,7 +304,7 @@ export async function getSeerrRequests(
       }
     }
 
-    const entries = Array.isArray(recentBody.results) ? recentBody.results : [];
+    const entries = recentBody.results;
     const mapped = await Promise.all(
       entries.map(async (entry, index): Promise<SeerrRequest | null> => {
         const raw = record(entry);

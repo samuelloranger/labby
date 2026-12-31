@@ -161,9 +161,9 @@ describe('SiteWatcher client', () => {
     }
   });
 
-  test('missing totals and domains render as nulls and an empty list', async () => {
+  test('missing totals still render as nulls and an empty list', async () => {
     await withFetch(
-      async () => Response.json({}),
+      async () => Response.json({ domains: [] }),
       async () => {
         const result = await getSiteWatcherStatus({ url: 'https://a.test/demo' });
         expect(result).toEqual({
@@ -177,6 +177,20 @@ describe('SiteWatcher client', () => {
         });
       },
     );
+  });
+
+  test('rejects a payload without the domains array instead of showing an empty board', async () => {
+    for (const body of [{}, { domains: 'rutube.ru' }, { domains: null }]) {
+      await withFetch(
+        async () => Response.json(body),
+        async () => {
+          const result = await getSiteWatcherStatus({ url: 'https://a.test/demo' });
+          expect('error' in result && result.error).toStartWith(
+            'SiteWatcher returned an unexpected response (domains: ',
+          );
+        },
+      );
+    }
   });
 
   test('derives success percent from counts when the field is absent', async () => {
@@ -203,7 +217,7 @@ describe('SiteWatcher client', () => {
       async () => new Response('<html>not json</html>', { status: 200 }),
       async () => {
         expect(await getSiteWatcherStatus({ url: 'https://a.test/demo' })).toEqual({
-          error: 'SiteWatcher returned an invalid response',
+          error: 'SiteWatcher returned an invalid response (not JSON)',
         });
       },
     );
@@ -211,7 +225,7 @@ describe('SiteWatcher client', () => {
       async () => Response.json([1, 2, 3]),
       async () => {
         expect(await getSiteWatcherStatus({ url: 'https://a.test/demo' })).toEqual({
-          error: 'SiteWatcher returned an invalid response',
+          error: 'SiteWatcher returned an unexpected response (expected object, received array)',
         });
       },
     );
