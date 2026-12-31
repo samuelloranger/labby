@@ -86,7 +86,7 @@
       return true;
     } catch (err) {
       const raw = err instanceof Error ? err.message : '';      
-      const message = raw.startsWith('backup.') ? "This file doesn't look like a labby backup. Choose a backup file exported from labby." : raw || 'Failed to restore backup';
+      const message = raw.startsWith('Invalid ') ? "This file doesn't look like a labby backup. Choose a backup file exported from labby." : raw || 'Failed to restore backup';
       if (inPrompt) restoreError = message;
       else error = message;
       return false;
