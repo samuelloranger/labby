@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type CalendarData, type CalendarEvent, type WidgetState } from '$lib/stores';
 
   let { title, integrationId, max = 8 }: { title: string; integrationId: number; max?: number } = $props();
@@ -86,9 +87,13 @@
     {/if}
   </div>
 
+  {#if state.error && state.data}
+    <StaleNotice error={state.error} {integrationId} {title} />
+  {/if}
+
   {#if state.loading && !state.data}
     <div class="skeleton" style="height:120px"></div>
-  {:else if state.error}
+  {:else if state.error && !state.data}
     <p class="state-msg error" role="alert"><span class="dot down" aria-hidden="true"></span>{state.error}</p>
   {:else if !events.length}
     <p class="state-msg">Nothing coming up</p>

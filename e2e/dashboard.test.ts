@@ -590,9 +590,40 @@ e2eLocalOnly('a failed refresh keeps last data visible, marks it stale and recov
 
     const page = await browser.newPage();
     try {
+      const channel = `int:${id}`;
+      await page.addInitScript((target) => {
+        const w = window as any;
+        w.__labbySseSubscribed = false;
+        const proto = w.EventSource?.prototype;
+        if (!proto) return;
+        const add = proto.addEventListener;
+        proto.addEventListener = function (type: string, listener: any, options?: any) {
+          if (type === target) w.__labbySseSubscribed = true;
+          return add.call(this, type, listener, options);
+        };
+        const remove = proto.removeEventListener;
+        proto.removeEventListener = function (type: string, listener: any, options?: any) {
+          if (type === target) w.__labbySseSubscribed = false;
+          return remove.call(this, type, listener, options);
+        };
+      }, channel);
+
+      // Wait for the inline snapshot to carry this row so the first-connect
+      // bootstrap fetch is skipped and cannot race the failed refresh below.
+      let snapshotReady = false;
+      for (let i = 0; i < 100 && !snapshotReady; i++) {
+        const html = await (await fetch(BASE)).text();
+        snapshotReady = html.includes(`"${channel}"`);
+        if (!snapshotReady) await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(snapshotReady).toBe(true);
+
       await page.goto(BASE, { waitUntil: 'load' });
       const card = page.locator('.card', { hasText: name }).first();
       await card.getByText('example.test', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+      await page.waitForFunction(() => (window as any).__labbySseSubscribed === true, null, {
+        timeout: 10_000,
+      });
       expect(await card.getByRole('alert').count()).toBe(0);
 
       healthy = false;

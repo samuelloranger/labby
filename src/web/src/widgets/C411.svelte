@@ -48,7 +48,7 @@
   {:else if state.error && !data}
     <p class="notice" role="alert">{state.error}</p>
   {:else if data}
-    {#if state.stale}
+    {#if state.stale && !state.error}
       <p class="notice" role="status">Connection lost. Showing last successful update.</p>
     {/if}
     <div class="person">
