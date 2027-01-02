@@ -103,6 +103,9 @@ export async function getArrSummary(
       end: end.toISOString(),
       unmonitored: 'false',
     });
+    // Sonarr omits the series object unless asked; Radarr's calendar has no
+    // series concept, so only Sonarr gets the parameter.
+    if (kind === 'sonarr') params.set('includeSeries', 'true');
 
     const [status, queue, wanted, calendar] = await Promise.all([
       getJson(config, kind, '/api/v3/system/status', StatusSchema),

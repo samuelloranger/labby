@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type MonitorData, type WidgetState } from '$lib/stores';
   import { pulseOnChange } from '$lib/motion';
 
@@ -40,9 +41,13 @@
     {/if}
   </div>
 
+  {#if state.error && state.data}
+    <StaleNotice error={state.error} {integrationId} {title} />
+  {/if}
+
   {#if state.loading && !state.data}
     <div class="skeleton" style="height:48px"></div>
-  {:else if state.error && rows.length === 0}
+  {:else if state.error && !state.data}
     <p class="state-msg error" role="alert"><span class="dot down" aria-hidden="true"></span>{state.error}</p>
   {:else if rows.length === 0}
     <p class="state-msg">No sites configured</p>

@@ -459,7 +459,7 @@ describe('Home Assistant client', () => {
     }> = [
       {
         handler: async () => Response.json({ oops: true }),
-        error: 'Home Assistant returned an invalid response',
+        error: 'Home Assistant returned an unexpected response (expected array, received object)',
       },
       {
         handler: async () =>
@@ -467,7 +467,7 @@ describe('Home Assistant client', () => {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           }),
-        error: 'Home Assistant returned an invalid response',
+        error: 'Home Assistant returned an invalid response (not JSON)',
       },
       {
         handler: async () => new Response('Unauthorized', { status: 401 }),

@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import Modal from '../components/Modal.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type FeedData, type WidgetState } from '$lib/stores';
   import { formatNumber, timeAgo } from '$lib/utils';
 
@@ -45,9 +46,13 @@
       {#if posts.length}<span class="meta">{posts.length}</span>{/if}
     </div>
 
+    {#if state.error && state.data}
+      <StaleNotice error={state.error} {integrationId} {title} />
+    {/if}
+
     {#if state.loading && !state.data}
       <div class="skeleton" style="height:120px"></div>
-    {:else if state.error}
+    {:else if state.error && !state.data}
       <p class="state-msg error" role="alert"><span class="dot down" aria-hidden="true"></span>{state.error}</p>
     {:else if posts.length === 0}
       <p class="state-msg">No posts</p>

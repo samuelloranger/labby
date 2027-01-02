@@ -154,6 +154,57 @@ test('GET /api/integrations/:id/data for radarr with empty config returns error 
   }
 });
 
+test('POST /api/integrations/:id/refresh polls now and returns the published payload', async () => {
+  cleanup();
+  let id: number | undefined;
+  try {
+    const createRes = await app.request('/api/integrations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: TEST_NAME, type: 'radarr', config: {}, enabled: true }),
+    });
+    const row = (await createRes.json()) as any;
+    id = row.id;
+
+    const res = await app.request(`/api/integrations/${id}/refresh`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ error: 'RADARR_URL not configured' });
+    expect((await app.request('/api/integrations/999999/refresh', { method: 'POST' })).status).toBe(
+      404,
+    );
+  } finally {
+    if (id !== undefined) deleteIntegration(id);
+  }
+});
+
+test('POST /api/integrations/:id/refresh refuses a disabled integration', async () => {
+  cleanup();
+  let id: number | undefined;
+  try {
+    const createRes = await app.request('/api/integrations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: TEST_NAME, type: 'radarr', config: {}, enabled: true }),
+    });
+    const row = (await createRes.json()) as any;
+    id = row.id;
+    await app.request(`/api/integrations/${id}/refresh`, { method: 'POST' });
+
+    const disableRes = await app.request(`/api/integrations/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: TEST_NAME, type: 'radarr', config: {}, enabled: false }),
+    });
+    expect(disableRes.status).toBe(200);
+
+    const res = await app.request(`/api/integrations/${id}/refresh`, { method: 'POST' });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'Integration is disabled' });
+  } finally {
+    if (id !== undefined) deleteIntegration(id);
+  }
+});
+
 test('POST /api/integrations/:id/action/:action with unknown action returns 400', async () => {
   cleanup();
   let id: number | undefined;

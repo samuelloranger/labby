@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import Modal from '../components/Modal.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type BeszelData, type WidgetState } from '$lib/stores';
   import { clampPercent, formatBytes, formatNumber, formatUptime } from '$lib/utils';
 
@@ -80,8 +81,12 @@
       <span class="ibox"><Icon icon="di:beszel" fallback="chart-no-axes-combined" size={20} /></span>
       {title}
     </span>
-    <span class="meta">{state.stale ? 'stale' : 'live'}</span>
+    <span class="meta">{state.stale || state.error ? 'stale' : 'live'}</span>
   </div>
+
+  {#if state.error && state.data}
+    <StaleNotice error={state.error} {integrationId} {title} />
+  {/if}
 
   {#if state.loading && !state.data}
     <div class="skeleton" style="height:168px"></div>

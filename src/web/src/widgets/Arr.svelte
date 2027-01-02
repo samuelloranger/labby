@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type ArrData, type WidgetState } from '$lib/stores';
   import { formatReleaseDate } from '$lib/utils';
 
@@ -21,6 +22,10 @@
       <span class="meta">v{state.data.version ?? 'unknown'}</span>
     {/if}
   </div>
+
+  {#if state.error && state.data}
+    <StaleNotice error={state.error} {integrationId} {title} />
+  {/if}
 
   {#if state.loading && !state.data}
     <div class="skeleton" style="height:112px"></div>

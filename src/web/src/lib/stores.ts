@@ -376,13 +376,58 @@ function isError(data: unknown): data is { error: string } {
   return typeof data === 'object' && data !== null && 'error' in data;
 }
 
-function patchStore(id: number, data: unknown) {
+// Per-integration update counter so an in-flight retry response cannot
+// overwrite a newer SSE payload that landed while the request was pending.
+const revisions = new Map<number, number>();
+
+function revisionOf(id: number): number {
+  return revisions.get(id) ?? 0;
+}
+
+function patchStore(id: number, data: unknown, preserveStale = false) {
   const store = getStore(id);
+  revisions.set(id, revisionOf(id) + 1);
   if (isError(data)) {
-    store.update((s) => ({ ...s, loading: false, error: data.error, stale: false }));
+    store.update((s) => ({
+      ...s,
+      loading: false,
+      error: data.error,
+      stale: preserveStale ? s.stale : false,
+    }));
     return;
   }
-  store.set({ loading: false, error: null, stale: false, data });
+  store.update((s) => ({
+    loading: false,
+    error: null,
+    stale: preserveStale ? s.stale : false,
+    data,
+  }));
+}
+
+// Explicit user retry: ask the server to poll now instead of waiting for the
+// next scheduler tick. The refreshed payload is also broadcast over SSE, so
+// every open tab recovers together. If SSE already delivered a newer update,
+// that update wins; otherwise apply the response without clearing a stream-drop
+// stale flag.
+export async function retryIntegration(id: number): Promise<void> {
+  const startedAt = revisionOf(id);
+  try {
+    const res = await fetch(`/api/integrations/${id}/refresh`, { method: 'POST' });
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      // Non-JSON error page: keep the current error.
+    }
+    if (revisionOf(id) !== startedAt) return;
+    if (!res.ok) {
+      if (isError(body)) patchStore(id, body, true);
+      return;
+    }
+    if (body != null) patchStore(id, body, true);
+  } catch {
+    // Keep the last error visible; the next explicit retry can try again.
+  }
 }
 
 function detachIntegrationListeners(source: EventSource) {
@@ -508,6 +553,10 @@ export function initStream() {
     es = new EventSource('/api/stream');
 
     es.onopen = () => {
+      if (!es) return;
+      // Attach from the known ids synchronously so replay/events cannot arrive
+      // between onopen and the fresh id fetch inside syncStreamSubscriptions.
+      attachIntegrationListeners(es, knownIntegrationIds);
       streamConnected.set(true);
       void syncStreamSubscriptions();
     };

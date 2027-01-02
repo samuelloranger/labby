@@ -2052,12 +2052,22 @@ a.name {
   text-align: left;
   font: inherit;
   color: inherit;
-  cursor: pointer;
   transition:
     transform 0.18s var(--ease),
     box-shadow 0.18s var(--ease);
 }
-.summary-card:disabled {
+.summary-card-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.summary-card-open:disabled {
   cursor: default;
 }
 .card-cta {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type HomeAssistantData, type HomeAssistantEntity, type WidgetState } from '$lib/stores';
   import { pulseOnChange } from '$lib/motion';
   import { formatTimestamp } from '$lib/utils';
@@ -150,6 +151,10 @@
     </span>
     {#if entities.length}<span class="meta">{entities.length}</span>{/if}
   </div>
+
+  {#if state.error && data}
+    <StaleNotice error={state.error} {integrationId} {title} />
+  {/if}
 
   {#if state.loading && !data}
     <div class="skeleton" style="height:120px"></div>

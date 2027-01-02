@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ChevronLeft, ChevronRight, Film, Play } from '@lucide/svelte';
   import Icon from '../components/Icon.svelte';
+  import StaleNotice from '../components/StaleNotice.svelte';
   import { getStore, type RecentMediaItem, type WidgetState } from '$lib/stores';
   import { clampPercent } from '$lib/utils';
 
@@ -51,6 +52,10 @@
       <span class="meta">{state.data.playing} playing</span>
     {/if}
   </div>
+
+  {#if state.error && state.data}
+    <StaleNotice error={state.error} {integrationId} {title} />
+  {/if}
 
   {#if state.loading && !state.data}
     <div class="skeleton" style="height:72px"></div>
